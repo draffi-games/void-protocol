@@ -2,7 +2,7 @@
 
 import { T, ST_PLAY, TILE_WALL, TILE_TERMINAL, TILE_EXIT, TILE_DOOR_B, TILE_DOOR_R,
          ROOM_EXIT, ROOM_SERVER, ROOM_BOSS, EN_COMMANDER } from '../core/constants.js';
-import { state, player, enemies, rooms, map, mapW, mapH, explored, pickups, barrels,
+import { state, player, players, enemies, rooms, map, mapW, mapH, explored, pickups, barrels,
          toxicPools, airdrops, gameTime, camX, camY, shakeX, shakeY,
          level, countdownActive, countdownTime, terminalHacked, exitOpen,
          hackProgress, powerUp, totalKills, killStreak, killStreakTimer,
@@ -20,212 +20,28 @@ import { isFloorTile, isDoor } from '../level/generator.js';
 export function renderHUD(ctx) {
   ctx.save();
 
-  // === CORNER BRACKETS (bottom-left HUD frame) ===
-  let frameL = 10, frameB = H - 8, frameW = 218, frameH = 128;
-  ctx.strokeStyle = 'rgba(0,221,255,0.3)';
-  ctx.lineWidth = 1.5;
-  let brkLen = 14;
-  ctx.beginPath(); ctx.moveTo(frameL, frameB - brkLen); ctx.lineTo(frameL, frameB); ctx.lineTo(frameL + brkLen, frameB); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(frameL, frameB - frameH + brkLen); ctx.lineTo(frameL, frameB - frameH); ctx.lineTo(frameL + brkLen, frameB - frameH); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(frameL + frameW - brkLen, frameB); ctx.lineTo(frameL + frameW, frameB); ctx.lineTo(frameL + frameW, frameB - brkLen); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(frameL + frameW - brkLen, frameB - frameH); ctx.lineTo(frameL + frameW, frameB - frameH); ctx.lineTo(frameL + frameW, frameB - frameH + brkLen); ctx.stroke();
-  ctx.fillStyle = 'rgba(0,221,255,0.012)';
-  for (let sl = 0; sl < frameH; sl += 3) { ctx.fillRect(frameL + 1, frameB - frameH + sl, frameW - 2, 1); }
-
-  // === SEGMENTED HEALTH BAR ===
-  let barX = 20, barY = H - 50, barW = 195, barH = 16;
-  let hpPct = player.hp / player.maxHp;
-  let numSegs = 10;
-  let segGap = 2;
-  let segW = (barW - segGap * (numSegs - 1)) / numSegs;
-  ctx.fillStyle = 'rgba(0,0,0,0.7)';
-  ctx.fillRect(barX - 3, barY - 3, barW + 6, barH + 6);
-  for (let i = 0; i < numSegs; i++) {
-    let sx = barX + i * (segW + segGap);
-    let segStart = i / numSegs;
-    ctx.fillStyle = 'rgba(60,15,15,0.8)';
-    ctx.fillRect(sx, barY, segW, barH);
-    if (hpPct > segStart) {
-      let fillFrac = Math.min(1, (hpPct - segStart) * numSegs);
-      let r, g, b;
-      if (hpPct > 0.6) { r = Math.round(40 + 180 * (1 - hpPct)); g = 230; b = 30; }
-      else if (hpPct > 0.3) { r = 255; g = Math.round(230 * (hpPct - 0.3) / 0.3); b = 20; }
-      else { r = 255; g = Math.round(50 * hpPct / 0.3); b = 20; }
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.fillRect(sx, barY, segW * fillFrac, barH);
-      ctx.fillStyle = 'rgba(255,255,255,0.1)';
-      ctx.fillRect(sx, barY, segW * fillFrac, barH / 3);
+  // === PER-PLAYER PANELS (HP / armor / stamina / weapon / slots) ===
+  // 1 player → single bottom-left panel at the current anchors (byte-identical
+  // to the historical layout). 2 players → P1 left, P2 right (mirrored anchor),
+  // each tinted with p.accent + a P1/P2 label.
+  if (players.length > 1) {
+    let panelW = 218;
+    for (let i = 0; i < players.length; i++) {
+      let p = players[i];
+      // P1 keeps the original left anchor; P2 mirrors to the right edge.
+      let anchor = i === 0
+        ? { frameL: 10, barX: 20, wX: 20, tint: true, label: 'P' + (i + 1) }
+        : { frameL: W - 10 - panelW, barX: W - 218, wX: W - 218, tint: true, label: 'P' + (i + 1) };
+      renderPlayerPanel(ctx, p, anchor);
     }
-    ctx.strokeStyle = 'rgba(255,80,60,0.25)';
-    ctx.lineWidth = 0.5;
-    ctx.strokeRect(sx, barY, segW, barH);
-  }
-  ctx.strokeStyle = hpPct > 0.3 ? '#f55' : '#f00';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(barX - 1, barY - 1, barW + 2, barH + 2);
-  if (hpPct <= 0.25) {
-    ctx.strokeStyle = `rgba(255,0,0,${0.3 + Math.sin(gameTime * 8) * 0.2})`;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(barX - 2, barY - 2, barW + 4, barH + 4);
-  }
-  ctx.fillStyle = hpPct > 0.5 ? '#cfc' : hpPct > 0.25 ? '#ffa' : '#faa';
-  ctx.font = 'bold 10px monospace';
-  ctx.textAlign = 'left';
-  ctx.fillText('HP', barX, barY - 5);
-  ctx.textAlign = 'right';
-  ctx.fillText(Math.ceil(player.hp) + '/' + player.maxHp, barX + barW, barY - 5);
-  ctx.textAlign = 'left';
-
-  // === ARMOR BAR WITH HEX PATTERN + SHIMMER ===
-  let arBarY = barY - 26;
-  let arBarH = 12;
-  ctx.fillStyle = 'rgba(0,0,0,0.7)';
-  ctx.fillRect(barX - 3, arBarY - 3, barW + 6, arBarH + 6);
-  let arPct = player.armor / player.maxArmor;
-  let arGrad = ctx.createLinearGradient(barX, arBarY, barX + barW * arPct, arBarY);
-  arGrad.addColorStop(0, '#1a4a8a');
-  arGrad.addColorStop(0.5, '#2a6adf');
-  arGrad.addColorStop(1, '#48aaff');
-  ctx.fillStyle = arGrad;
-  ctx.fillRect(barX, arBarY, barW * arPct, arBarH);
-  if (arPct > 0) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(barX, arBarY, barW * arPct, arBarH);
-    ctx.clip();
-    ctx.strokeStyle = 'rgba(100,180,255,0.2)';
-    ctx.lineWidth = 0.5;
-    let hexSize = 6;
-    for (let hy = arBarY - hexSize; hy < arBarY + arBarH + hexSize; hy += hexSize * 1.5) {
-      for (let hx = barX; hx < barX + barW; hx += hexSize * 1.8) {
-        let ox = (Math.floor((hy - arBarY) / hexSize) % 2) * hexSize * 0.9;
-        ctx.beginPath();
-        for (let a = 0; a < 6; a++) {
-          let ang = Math.PI / 3 * a - Math.PI / 6;
-          let px = hx + ox + Math.cos(ang) * hexSize * 0.5;
-          let py = hy + Math.sin(ang) * hexSize * 0.5;
-          a === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
-        }
-        ctx.closePath(); ctx.stroke();
-      }
-    }
-    let phase = (gameTime * 0.5) % 1;
-    let shimmerX = barX + phase * barW * 1.4 - barW * 0.2;
-    let shimGrad = ctx.createLinearGradient(shimmerX - 20, 0, shimmerX + 20, 0);
-    shimGrad.addColorStop(0, 'rgba(150,200,255,0)');
-    shimGrad.addColorStop(0.5, 'rgba(150,200,255,0.15)');
-    shimGrad.addColorStop(1, 'rgba(150,200,255,0)');
-    ctx.fillStyle = shimGrad;
-    ctx.fillRect(barX, arBarY, barW * arPct, arBarH);
-    ctx.restore();
-  }
-  if (arPct >= 1) {
-    ctx.fillStyle = `rgba(100,180,255,${0.08 + Math.sin(gameTime * 3) * 0.04})`;
-    ctx.fillRect(barX, arBarY, barW, arBarH);
-  }
-  ctx.strokeStyle = '#48f';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(barX - 1, arBarY - 1, barW + 2, arBarH + 2);
-  ctx.fillStyle = '#8af';
-  ctx.font = 'bold 9px monospace';
-  ctx.textAlign = 'left';
-  ctx.fillText('ARMOR', barX, arBarY - 4);
-  ctx.textAlign = 'right';
-  ctx.fillText(Math.ceil(player.armor).toString(), barX + barW, arBarY - 4);
-  ctx.textAlign = 'left';
-
-  // === STAMINA BAR ===
-  let stBarY = arBarY - 22;
-  let stW = 140, stBarH = 8;
-  ctx.fillStyle = 'rgba(0,0,0,0.6)';
-  ctx.fillRect(barX - 2, stBarY - 2, stW + 4, stBarH + 4);
-  let stPct = player.stamina / player.maxStamina;
-  let stGrad = ctx.createLinearGradient(barX, stBarY, barX + stW * stPct, stBarY);
-  stGrad.addColorStop(0, '#a80');
-  stGrad.addColorStop(1, '#fc4');
-  ctx.fillStyle = stGrad;
-  ctx.fillRect(barX, stBarY, stW * stPct, stBarH);
-  ctx.fillStyle = 'rgba(255,255,255,0.08)';
-  ctx.fillRect(barX, stBarY, stW * stPct, stBarH / 3);
-  ctx.strokeStyle = '#fa0';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(barX, stBarY, stW, stBarH);
-  ctx.fillStyle = '#fc8';
-  ctx.font = 'bold 8px monospace';
-  ctx.fillText('SPRINT', barX + 1, stBarY - 3);
-
-  // === WEAPON DISPLAY WITH ICON + AMMO GLOW ===
-  let wi = weapons[player.curWeapon];
-  let wX = 20, wY = H - 100;
-  ctx.fillStyle = 'rgba(0,0,0,0.65)';
-  ctx.fillRect(wX - 2, wY - 2, 205, 24);
-  ctx.strokeStyle = 'rgba(0,221,255,0.2)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(wX - 2, wY - 2, 205, 24);
-  // Weapon silhouette icon
-  ctx.save();
-  ctx.fillStyle = '#0df';
-  ctx.globalAlpha = 0.5;
-  let iconX = wX + 4, iconY = wY + 3;
-  if (player.curWeapon === 0) { ctx.fillRect(iconX, iconY + 4, 10, 4); ctx.fillRect(iconX + 6, iconY + 2, 3, 10); ctx.fillRect(iconX + 1, iconY + 8, 4, 5); }
-  else if (player.curWeapon === 1) { ctx.fillRect(iconX, iconY + 4, 14, 4); ctx.fillRect(iconX + 8, iconY + 2, 3, 10); ctx.fillRect(iconX + 2, iconY + 8, 4, 5); ctx.fillRect(iconX - 2, iconY + 5, 4, 2); }
-  else if (player.curWeapon === 2) { ctx.fillRect(iconX, iconY + 5, 16, 3); ctx.fillRect(iconX, iconY + 4, 16, 1); ctx.fillRect(iconX + 10, iconY + 3, 3, 8); }
-  else if (player.curWeapon === 3) { ctx.fillRect(iconX, iconY + 4, 13, 5); ctx.fillRect(iconX + 9, iconY + 2, 4, 9); ctx.beginPath(); ctx.arc(iconX + 3, iconY + 6, 3, 0, Math.PI * 2); ctx.fill(); }
-  else if (player.curWeapon === 4) { ctx.fillRect(iconX, iconY + 4, 14, 4); ctx.fillRect(iconX + 10, iconY + 2, 3, 9); ctx.fillRect(iconX - 2, iconY + 3, 5, 6); }
-  else { ctx.fillRect(iconX, iconY + 5, 18, 3); ctx.fillRect(iconX + 12, iconY + 2, 3, 10); ctx.fillRect(iconX - 1, iconY + 4, 3, 5); ctx.fillRect(iconX + 4, iconY + 3, 2, 7); }
-  ctx.globalAlpha = 1;
-  ctx.restore();
-  // Weapon name
-  ctx.fillStyle = '#0df';
-  ctx.font = 'bold 13px monospace';
-  ctx.fillText(wi.name, wX + 24, wY + 15);
-  // Ammo counter with glow
-  let ammoStr = player.curWeapon === 0 ? 'INF' : player.ammo[player.curWeapon].toString();
-  let ammoMax = wi.ammo === Infinity ? 999 : wi.ammo;
-  let ammoPct = player.curWeapon === 0 ? 1 : player.ammo[player.curWeapon] / ammoMax;
-  let ammoColor = ammoPct > 0.5 ? '#4f4' : ammoPct > 0.2 ? '#ff0' : '#f44';
-  ctx.fillStyle = ammoColor;
-  ctx.font = 'bold 14px monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText(ammoStr, wX + 200, wY + 16);
-  if (ammoPct <= 0.2 && ammoPct > 0) {
-    ctx.save();
-    ctx.globalAlpha = 0.25 + Math.sin(gameTime * 6) * 0.15;
-    ctx.shadowColor = '#f44';
-    ctx.shadowBlur = 12;
-    ctx.fillStyle = '#f44';
-    ctx.fillText(ammoStr, wX + 200, wY + 16);
-    ctx.restore();
-  }
-  ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(0,221,255,0.4)';
-  ctx.font = '7px monospace';
-  ctx.textAlign = 'right';
-  ctx.fillText('AMMO', wX + 200, wY + 3);
-  ctx.textAlign = 'left';
-
-  // === WEAPON SLOTS ===
-  for (let i = 0; i < 6; i++) {
-    let sx = wX + i * 33, sy = wY - 20;
-    let isActive = i === player.curWeapon;
-    let hasAmmo = (i === 0 || player.ammo[i] > 0);
-    ctx.fillStyle = isActive ? 'rgba(0,221,255,0.25)' : 'rgba(0,0,0,0.45)';
-    ctx.fillRect(sx, sy, 29, 15);
-    if (isActive) {
-      ctx.strokeStyle = '#0df'; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(sx + 12, sy + 17); ctx.lineTo(sx + 14.5, sy + 15); ctx.lineTo(sx + 17, sy + 17); ctx.closePath();
-      ctx.fillStyle = '#0df'; ctx.fill();
-    } else {
-      ctx.strokeStyle = hasAmmo ? '#334' : '#222'; ctx.lineWidth = 1;
-    }
-    ctx.strokeRect(sx, sy, 29, 15);
-    ctx.fillStyle = hasAmmo ? (isActive ? '#fff' : '#899') : '#334';
-    ctx.font = isActive ? 'bold 9px monospace' : '9px monospace';
-    ctx.fillText((i + 1) + ':' + weapons[i].name.slice(0, 3), sx + 2, sy + 11);
+  } else {
+    // Single-player: exact historical anchors, no tint, no label.
+    renderPlayerPanel(ctx, player, { frameL: 10, barX: 20, wX: 20, tint: false, label: '' });
   }
 
   // === CORNER BRACKETS (bottom-right HUD frame) ===
   let frR_L = W - 145, frR_B = H - 8, frR_W = 138, frR_H = 90;
+  let brkLen = 14;
   ctx.strokeStyle = 'rgba(0,221,255,0.25)';
   ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.moveTo(frR_L, frR_B - brkLen); ctx.lineTo(frR_L, frR_B); ctx.lineTo(frR_L + brkLen, frR_B); ctx.stroke();
@@ -555,8 +371,10 @@ export function renderHUD(ctx) {
   // Full map overlay
   if (showMap) renderFullMap(ctx);
 
-  // Crosshair
-  if (state === ST_PLAY) {
+  // Crosshair — only when a keyboard+mouse player is in play (there is exactly
+  // one OS cursor). Single-player's player always has a kbm input source, so the
+  // crosshair is byte-identical to before.
+  if (state === ST_PLAY && players.some(p => p.input && p.input.type === 'kbm')) {
     let cx = getMouseX(), cy = getMouseY();
     ctx.strokeStyle = countdownActive ? '#f44' : '#0df';
     ctx.lineWidth = 1.5;
@@ -571,6 +389,239 @@ export function renderHUD(ctx) {
   }
 
   ctx.restore();
+}
+
+// --- Per-player status panel (HP / armor / stamina / weapon / slots) ---
+// Factored out of renderHUD so co-op can draw one panel per player. `anchor`
+// supplies the left-edge X coordinates (frameL/barX/wX). With tint:false (the
+// single-player path) every fill/stroke/text below is unchanged from history →
+// byte-identical. With tint:true the corner-bracket frame is recolored to
+// p.accent and a P1/P2 label is drawn.
+function renderPlayerPanel(ctx, p, anchor) {
+  // === CORNER BRACKETS (panel frame) ===
+  let frameL = anchor.frameL, frameB = H - 8, frameW = 218, frameH = 128;
+  ctx.strokeStyle = anchor.tint
+    ? hexToRgba(p.accent, 0.45)
+    : 'rgba(0,221,255,0.3)';
+  ctx.lineWidth = 1.5;
+  let brkLen = 14;
+  ctx.beginPath(); ctx.moveTo(frameL, frameB - brkLen); ctx.lineTo(frameL, frameB); ctx.lineTo(frameL + brkLen, frameB); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(frameL, frameB - frameH + brkLen); ctx.lineTo(frameL, frameB - frameH); ctx.lineTo(frameL + brkLen, frameB - frameH); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(frameL + frameW - brkLen, frameB); ctx.lineTo(frameL + frameW, frameB); ctx.lineTo(frameL + frameW, frameB - brkLen); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(frameL + frameW - brkLen, frameB - frameH); ctx.lineTo(frameL + frameW, frameB - frameH); ctx.lineTo(frameL + frameW, frameB - frameH + brkLen); ctx.stroke();
+  ctx.fillStyle = 'rgba(0,221,255,0.012)';
+  for (let sl = 0; sl < frameH; sl += 3) { ctx.fillRect(frameL + 1, frameB - frameH + sl, frameW - 2, 1); }
+
+  // === SEGMENTED HEALTH BAR ===
+  let barX = anchor.barX, barY = H - 50, barW = 195, barH = 16;
+  let hpPct = p.hp / p.maxHp;
+  let numSegs = 10;
+  let segGap = 2;
+  let segW = (barW - segGap * (numSegs - 1)) / numSegs;
+  ctx.fillStyle = 'rgba(0,0,0,0.7)';
+  ctx.fillRect(barX - 3, barY - 3, barW + 6, barH + 6);
+  for (let i = 0; i < numSegs; i++) {
+    let sx = barX + i * (segW + segGap);
+    let segStart = i / numSegs;
+    ctx.fillStyle = 'rgba(60,15,15,0.8)';
+    ctx.fillRect(sx, barY, segW, barH);
+    if (hpPct > segStart) {
+      let fillFrac = Math.min(1, (hpPct - segStart) * numSegs);
+      let r, g, b;
+      if (hpPct > 0.6) { r = Math.round(40 + 180 * (1 - hpPct)); g = 230; b = 30; }
+      else if (hpPct > 0.3) { r = 255; g = Math.round(230 * (hpPct - 0.3) / 0.3); b = 20; }
+      else { r = 255; g = Math.round(50 * hpPct / 0.3); b = 20; }
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(sx, barY, segW * fillFrac, barH);
+      ctx.fillStyle = 'rgba(255,255,255,0.1)';
+      ctx.fillRect(sx, barY, segW * fillFrac, barH / 3);
+    }
+    ctx.strokeStyle = 'rgba(255,80,60,0.25)';
+    ctx.lineWidth = 0.5;
+    ctx.strokeRect(sx, barY, segW, barH);
+  }
+  ctx.strokeStyle = hpPct > 0.3 ? '#f55' : '#f00';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(barX - 1, barY - 1, barW + 2, barH + 2);
+  if (hpPct <= 0.25) {
+    ctx.strokeStyle = `rgba(255,0,0,${0.3 + Math.sin(gameTime * 8) * 0.2})`;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(barX - 2, barY - 2, barW + 4, barH + 4);
+  }
+  ctx.fillStyle = hpPct > 0.5 ? '#cfc' : hpPct > 0.25 ? '#ffa' : '#faa';
+  ctx.font = 'bold 10px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText('HP', barX, barY - 5);
+  ctx.textAlign = 'right';
+  ctx.fillText(Math.ceil(p.hp) + '/' + p.maxHp, barX + barW, barY - 5);
+  ctx.textAlign = 'left';
+
+  // === ARMOR BAR WITH HEX PATTERN + SHIMMER === (P0-T5 region, preserved verbatim)
+  let arBarY = barY - 26;
+  let arBarH = 12;
+  ctx.fillStyle = 'rgba(0,0,0,0.7)';
+  ctx.fillRect(barX - 3, arBarY - 3, barW + 6, arBarH + 6);
+  let arPct = p.armor / p.maxArmor;
+  let arGrad = ctx.createLinearGradient(barX, arBarY, barX + barW * arPct, arBarY);
+  arGrad.addColorStop(0, '#1a4a8a');
+  arGrad.addColorStop(0.5, '#2a6adf');
+  arGrad.addColorStop(1, '#48aaff');
+  ctx.fillStyle = arGrad;
+  ctx.fillRect(barX, arBarY, barW * arPct, arBarH);
+  if (arPct > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(barX, arBarY, barW * arPct, arBarH);
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(100,180,255,0.2)';
+    ctx.lineWidth = 0.5;
+    let hexSize = 6;
+    for (let hy = arBarY - hexSize; hy < arBarY + arBarH + hexSize; hy += hexSize * 1.5) {
+      for (let hx = barX; hx < barX + barW; hx += hexSize * 1.8) {
+        let ox = (Math.floor((hy - arBarY) / hexSize) % 2) * hexSize * 0.9;
+        ctx.beginPath();
+        for (let a = 0; a < 6; a++) {
+          let ang = Math.PI / 3 * a - Math.PI / 6;
+          let px = hx + ox + Math.cos(ang) * hexSize * 0.5;
+          let py = hy + Math.sin(ang) * hexSize * 0.5;
+          a === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+        }
+        ctx.closePath(); ctx.stroke();
+      }
+    }
+    let phase = (gameTime * 0.5) % 1;
+    let shimmerX = barX + phase * barW * 1.4 - barW * 0.2;
+    let shimGrad = ctx.createLinearGradient(shimmerX - 20, 0, shimmerX + 20, 0);
+    shimGrad.addColorStop(0, 'rgba(150,200,255,0)');
+    shimGrad.addColorStop(0.5, 'rgba(150,200,255,0.15)');
+    shimGrad.addColorStop(1, 'rgba(150,200,255,0)');
+    ctx.fillStyle = shimGrad;
+    ctx.fillRect(barX, arBarY, barW * arPct, arBarH);
+    ctx.restore();
+  }
+  if (arPct >= 1) {
+    ctx.fillStyle = `rgba(100,180,255,${0.08 + Math.sin(gameTime * 3) * 0.04})`;
+    ctx.fillRect(barX, arBarY, barW, arBarH);
+  }
+  ctx.strokeStyle = '#48f';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(barX - 1, arBarY - 1, barW + 2, arBarH + 2);
+  ctx.fillStyle = '#8af';
+  ctx.font = 'bold 9px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText('ARMOR', barX, arBarY - 4);
+  ctx.textAlign = 'right';
+  ctx.fillText(Math.ceil(p.armor).toString(), barX + barW, arBarY - 4);
+  ctx.textAlign = 'left';
+
+  // === STAMINA BAR ===
+  let stBarY = arBarY - 22;
+  let stW = 140, stBarH = 8;
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(barX - 2, stBarY - 2, stW + 4, stBarH + 4);
+  let stPct = p.stamina / p.maxStamina;
+  let stGrad = ctx.createLinearGradient(barX, stBarY, barX + stW * stPct, stBarY);
+  stGrad.addColorStop(0, '#a80');
+  stGrad.addColorStop(1, '#fc4');
+  ctx.fillStyle = stGrad;
+  ctx.fillRect(barX, stBarY, stW * stPct, stBarH);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillRect(barX, stBarY, stW * stPct, stBarH / 3);
+  ctx.strokeStyle = '#fa0';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(barX, stBarY, stW, stBarH);
+  ctx.fillStyle = '#fc8';
+  ctx.font = 'bold 8px monospace';
+  ctx.fillText('SPRINT', barX + 1, stBarY - 3);
+
+  // === WEAPON DISPLAY WITH ICON + AMMO GLOW ===
+  let wi = weapons[p.curWeapon];
+  let wX = anchor.wX, wY = H - 100;
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.fillRect(wX - 2, wY - 2, 205, 24);
+  ctx.strokeStyle = 'rgba(0,221,255,0.2)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(wX - 2, wY - 2, 205, 24);
+  // Weapon silhouette icon
+  ctx.save();
+  ctx.fillStyle = '#0df';
+  ctx.globalAlpha = 0.5;
+  let iconX = wX + 4, iconY = wY + 3;
+  if (p.curWeapon === 0) { ctx.fillRect(iconX, iconY + 4, 10, 4); ctx.fillRect(iconX + 6, iconY + 2, 3, 10); ctx.fillRect(iconX + 1, iconY + 8, 4, 5); }
+  else if (p.curWeapon === 1) { ctx.fillRect(iconX, iconY + 4, 14, 4); ctx.fillRect(iconX + 8, iconY + 2, 3, 10); ctx.fillRect(iconX + 2, iconY + 8, 4, 5); ctx.fillRect(iconX - 2, iconY + 5, 4, 2); }
+  else if (p.curWeapon === 2) { ctx.fillRect(iconX, iconY + 5, 16, 3); ctx.fillRect(iconX, iconY + 4, 16, 1); ctx.fillRect(iconX + 10, iconY + 3, 3, 8); }
+  else if (p.curWeapon === 3) { ctx.fillRect(iconX, iconY + 4, 13, 5); ctx.fillRect(iconX + 9, iconY + 2, 4, 9); ctx.beginPath(); ctx.arc(iconX + 3, iconY + 6, 3, 0, Math.PI * 2); ctx.fill(); }
+  else if (p.curWeapon === 4) { ctx.fillRect(iconX, iconY + 4, 14, 4); ctx.fillRect(iconX + 10, iconY + 2, 3, 9); ctx.fillRect(iconX - 2, iconY + 3, 5, 6); }
+  else { ctx.fillRect(iconX, iconY + 5, 18, 3); ctx.fillRect(iconX + 12, iconY + 2, 3, 10); ctx.fillRect(iconX - 1, iconY + 4, 3, 5); ctx.fillRect(iconX + 4, iconY + 3, 2, 7); }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  // Weapon name
+  ctx.fillStyle = '#0df';
+  ctx.font = 'bold 13px monospace';
+  ctx.fillText(wi.name, wX + 24, wY + 15);
+  // Ammo counter with glow
+  let ammoStr = p.curWeapon === 0 ? 'INF' : p.ammo[p.curWeapon].toString();
+  let ammoMax = wi.ammo === Infinity ? 999 : wi.ammo;
+  let ammoPct = p.curWeapon === 0 ? 1 : p.ammo[p.curWeapon] / ammoMax;
+  let ammoColor = ammoPct > 0.5 ? '#4f4' : ammoPct > 0.2 ? '#ff0' : '#f44';
+  ctx.fillStyle = ammoColor;
+  ctx.font = 'bold 14px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(ammoStr, wX + 200, wY + 16);
+  if (ammoPct <= 0.2 && ammoPct > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.25 + Math.sin(gameTime * 6) * 0.15;
+    ctx.shadowColor = '#f44';
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = '#f44';
+    ctx.fillText(ammoStr, wX + 200, wY + 16);
+    ctx.restore();
+  }
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(0,221,255,0.4)';
+  ctx.font = '7px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText('AMMO', wX + 200, wY + 3);
+  ctx.textAlign = 'left';
+
+  // === WEAPON SLOTS ===
+  for (let i = 0; i < 6; i++) {
+    let sx = wX + i * 33, sy = wY - 20;
+    let isActive = i === p.curWeapon;
+    let hasAmmo = (i === 0 || p.ammo[i] > 0);
+    ctx.fillStyle = isActive ? 'rgba(0,221,255,0.25)' : 'rgba(0,0,0,0.45)';
+    ctx.fillRect(sx, sy, 29, 15);
+    if (isActive) {
+      ctx.strokeStyle = '#0df'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(sx + 12, sy + 17); ctx.lineTo(sx + 14.5, sy + 15); ctx.lineTo(sx + 17, sy + 17); ctx.closePath();
+      ctx.fillStyle = '#0df'; ctx.fill();
+    } else {
+      ctx.strokeStyle = hasAmmo ? '#334' : '#222'; ctx.lineWidth = 1;
+    }
+    ctx.strokeRect(sx, sy, 29, 15);
+    ctx.fillStyle = hasAmmo ? (isActive ? '#fff' : '#899') : '#334';
+    ctx.font = isActive ? 'bold 9px monospace' : '9px monospace';
+    ctx.fillText((i + 1) + ':' + weapons[i].name.slice(0, 3), sx + 2, sy + 11);
+  }
+
+  // === CO-OP PLAYER LABEL (only when tinting) ===
+  if (anchor.tint && anchor.label) {
+    ctx.fillStyle = p.accent;
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(anchor.label, frameL + 4, frameB - frameH + 12);
+    ctx.textAlign = 'left';
+  }
+}
+
+// Parse a '#rgb'/'#rrggbb' hex string into an rgba() string at the given alpha.
+function hexToRgba(hex, alpha) {
+  let h = hex.replace('#', '');
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  let r = parseInt(h.slice(0, 2), 16);
+  let g = parseInt(h.slice(2, 4), 16);
+  let b = parseInt(h.slice(4, 6), 16);
+  return `rgba(${r},${g},${b},${alpha})`;
 }
 
 // --- Kill counter + streak display ---

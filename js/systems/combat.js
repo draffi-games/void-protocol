@@ -380,6 +380,12 @@ export function damagePlayer(target, dmg, srcX, srcY) {
         target.lastHitAngle = Math.atan2(srcY - target.y, srcX - target.x);
         target.lastHitTimer = 0.8;
     } else { target.lastHitTimer = 0.5; }
+    // Haptics: rumble this player's input source. No-op for kbm (P1), real
+    // dual-rumble for a pad-bound player; signature is (ms, weak, strong).
+    if (target.input && target.input.rumble) {
+        if (target.hp <= 0) target.input.rumble(350, 0.7, 1.0); // death: bigger
+        else target.input.rumble(120, 0.4, 0.8);                // hit
+    }
     if (target.hp <= 0) {
         // Downed/revive + all-down game-over model lives in coop.js. In
         // single-player (no teammate) killPlayer goes straight to alive=false +

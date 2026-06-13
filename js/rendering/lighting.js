@@ -1,7 +1,7 @@
 // VOID PROTOCOL — Lighting System (fog of war, flashlight, dynamic lights)
 
 import { T, EN_COMMANDER } from '../core/constants.js';
-import { player, enemies, rooms, pickups, barrels, secretWalls, airdrops, toxicPools,
+import { players, enemies, rooms, pickups, barrels, secretWalls, airdrops, toxicPools,
          dynamicLights, camX, camY, shakeX, shakeY, gameTime,
          flickering, countdownActive } from '../core/state.js';
 import { gc, lc, lctx, W, H } from '../core/canvas.js';
@@ -18,10 +18,14 @@ export function renderLighting(mainCtx) {
   // Cut out flashlight and ambient with destination-out
   lctx.globalCompositeOperation = 'destination-out';
 
-  if (player.alive) {
-    let px = player.x - camX + shakeX;
-    let py = player.y - camY + shakeY;
-    let angle = player.angle;
+  // Per-player flashlight + weapon-tinted cone + ambient. Downed players cast no
+  // flashlight (they're collapsed); dead players are skipped. Single-player loops
+  // once over the one live player → byte-identical to the historical single block.
+  for (const p of players) {
+    if (!p.alive || p.downed) continue;
+    let px = p.x - camX + shakeX;
+    let py = p.y - camY + shakeY;
+    let angle = p.angle;
     let flicker = 0.95 + Math.random() * 0.1;
     let flashRange = 340 * flicker;
     let flashRange2 = 230 * flicker;
@@ -32,7 +36,7 @@ export function renderLighting(mainCtx) {
     lctx.translate(px, py);
     lctx.rotate(angle);
 
-    let wlc = weaponLightColors[player.curWeapon] || weaponLightColors[0];
+    let wlc = weaponLightColors[p.curWeapon] || weaponLightColors[0];
     let grad = lctx.createRadialGradient(0, 0, 10, 0, 0, flashRange);
     if (countdownActive) {
       grad.addColorStop(0, `rgba(255,200,180,${0.95 * flicker})`);

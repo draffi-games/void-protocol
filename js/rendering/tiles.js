@@ -2,10 +2,11 @@
 
 import { T, TILE_WALL, TILE_FLOOR2, TILE_FLOOR3, TILE_FLOOR4, TILE_TERMINAL, TILE_EXIT,
          TILE_DOOR_B, TILE_DOOR_R, ROOM_EXIT } from '../core/constants.js';
-import { map, mapW, mapH, rooms, floorDetail, gameTime, player, exitOpen,
+import { map, mapW, mapH, rooms, floorDetail, gameTime, exitOpen,
          terminalHacked, secretWalls, camX, camY, shakeX, shakeY } from '../core/state.js';
 import { W, H } from '../core/canvas.js';
 import { hashR } from '../core/utils.js';
+import { nearestLivePlayer } from '../core/coop.js';
 import { isFloorTile, isWalkable, isDoor } from '../level/generator.js';
 import { floorTexes, wallTexes, doorTexes, terminalTex, exitTex } from '../level/textures.js';
 
@@ -191,12 +192,16 @@ export function renderWallTiles(ctx, vp) {
       let cy2 = sy + hashR(sw.x, sw.y, i * 2 + 11) * T;
       ctx.beginPath(); ctx.moveTo(cx1, cy1); ctx.lineTo(cx2, cy2); ctx.stroke();
     }
-    // Pulsing glow hint when close to player
-    let pdx = player.x - (sx + T / 2), pdy = player.y - (sy + T / 2);
-    if (Math.sqrt(pdx * pdx + pdy * pdy) < T * 4) {
-      ctx.globalAlpha = 0.08 + Math.sin(gameTime * 3) * 0.04;
-      ctx.fillStyle = '#fa0';
-      ctx.fillRect(sx, sy, T, T);
+    // Pulsing glow hint when close to the nearest live player (glows when ANY
+    // player is near). Single-player → players[0], byte-identical distance check.
+    let np = nearestLivePlayer(sx + T / 2, sy + T / 2);
+    if (np) {
+      let pdx = np.x - (sx + T / 2), pdy = np.y - (sy + T / 2);
+      if (Math.sqrt(pdx * pdx + pdy * pdy) < T * 4) {
+        ctx.globalAlpha = 0.08 + Math.sin(gameTime * 3) * 0.04;
+        ctx.fillStyle = '#fa0';
+        ctx.fillRect(sx, sy, T, T);
+      }
     }
     ctx.globalAlpha = 1;
   }

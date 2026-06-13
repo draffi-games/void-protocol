@@ -2,7 +2,7 @@
 
 import {
     state, level, difficulty, totalKills, totalTime, levelKills,
-    countdownActive, countdownTime, explored, player, stats,
+    countdownActive, countdownTime, explored, player, players, stats,
     set
 } from '../core/state.js';
 import { DIFF, ST_MENU, ST_DEAD, ST_WIN, ST_VICTORY } from '../core/constants.js';
@@ -25,6 +25,27 @@ export function setDiff(d) {
     document.querySelectorAll('.diff-row .btn').forEach((b, i) => {
         b.classList.toggle('sel', i === d);
     });
+}
+
+// --- Menu P2 (local co-op) toggle ---
+//
+// Owns the menu's pending-P2 decision as a single window flag. `initLevel`
+// (main.js) reads `window.__p2pending` when materializing S.players: false ->
+// the current single P1 config (byte-identical solo game); true -> P1 + a P2
+// config (cool-amber accent, fresh kbm source). The pending config itself is
+// built by the spawn path; the toggle only carries the on/off intent so panels
+// stays decoupled from the player factory + main.js's config list.
+//
+// Default is OFF (flag unset === falsy), so INITIATE PROTOCOL with an untouched
+// menu yields today's single-player game.
+export function toggleP2() {
+    let on = !window.__p2pending;
+    window.__p2pending = on;
+    let btn = document.getElementById('p2btn');
+    if (btn) {
+        btn.textContent = on ? 'P2: ON' : 'P2: OFF';
+        btn.classList.toggle('sel', on); // accent highlight when armed (same .sel idiom as diff-row)
+    }
 }
 
 // --- Game Over ---
@@ -52,7 +73,12 @@ export function winLevel() {
     set('state', ST_WIN);
     let ws = document.getElementById('winStats');
     let exploredPct = Math.round(explored.filter(Boolean).length / explored.length * 100);
-    let hpPct = Math.round(player.hp / player.maxHp * 100);
+    // HP% source: average across players so a 2-player win shows the squad's
+    // remaining health, never crashing on the second player. With a single
+    // player this equals players[0] (the `player` alias) — byte-identical to
+    // today. Falls back to the alias if the players[] container is somehow empty.
+    let hpSrc = (players && players.length) ? players : [player];
+    let hpPct = Math.round(hpSrc.reduce((s, p) => s + p.hp / p.maxHp, 0) / hpSrc.length * 100);
     ws.innerHTML = `<p class="stat-line">Kills this level: <span>${levelKills}</span></p>
     <p class="stat-line">Total kills: <span>${totalKills}</span></p>
     <p class="stat-line">HP remaining: <span style="color:${hpPct > 50 ? '#0f0' : hpPct > 25 ? '#fa0' : '#f00'}">${hpPct}%</span></p>
@@ -90,5 +116,6 @@ export function quitToMenu() {
 
 // --- Expose to global scope for HTML onclick handlers ---
 window.setDiff = setDiff;
+window.toggleP2 = toggleP2;
 window.quitToMenu = quitToMenu;
 window.showPanel = showPanel;

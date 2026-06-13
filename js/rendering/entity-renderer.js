@@ -2,9 +2,8 @@
 
 import { T, EN_SCOUT, EN_SENTINEL, EN_HEAVY, EN_COMMANDER } from '../core/constants.js';
 import { enemies, player, pickups, barrels, airdrops, toxicPools, corpses, decals,
-         playerTrail, gameTime, camX, camY, shakeX, shakeY, powerUp } from '../core/state.js';
+         gameTime, camX, camY, shakeX, shakeY, powerUp } from '../core/state.js';
 import { W, H } from '../core/canvas.js';
-import { keys } from '../core/input.js';
 import { weapons } from '../entities/weapons.js';
 
 // ===== Corpse debris =====
@@ -259,11 +258,6 @@ export function renderEnemies(ctx) {
     ctx.save();
     ctx.translate(e.x, e.y);
 
-    // Hit flash
-    if (e.hitFlash > 0) {
-      ctx.globalAlpha = 0.5 + e.hitFlash * 5;
-    }
-
     let walkOff = Math.sin(e.walkCycle) * 2;
 
     switch (e.type) {
@@ -280,6 +274,23 @@ export function renderEnemies(ctx) {
         renderCommander(ctx, e);
         break;
     }
+
+    // Hit flash — additive white re-stamp of the silhouette (BRIGHTENS, never dims).
+    // The per-entity draws still swap their fill to '#fff' while hitFlash>0; this
+    // overlays a clamped additive pass on top so a hit reads as a bright pop.
+    if (e.hitFlash > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = Math.min(1, e.hitFlash * 6);
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(0, 0, e.size * 0.9, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    // Per-entity rotated heading indicator (head/sensor cue facing aim/target).
+    // One extra save/rotate INSIDE the existing off-screen cull, so off-screen
+    // entities pay nothing. Enemy bodies stay axis-fixed (translate-only).
+    renderHeadingCue(ctx, e);
 
     // Enemy health bar (only show when damaged)
     if (e.hp < e.maxHp) {
@@ -324,13 +335,9 @@ export function renderEnemies(ctx) {
       ctx.beginPath(); ctx.arc(lLen, 0, 6, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     }
-    // Heavy charge telegraph (glowing eyes when about to charge)
-    if (e.type === EN_HEAVY && e.chargeCD !== undefined && e.chargeCD < 1 && !e.charging) {
-      let cGlow = 0.5 + Math.sin(gameTime * 12) * 0.4;
-      ctx.fillStyle = `rgba(255,100,0,${cGlow})`;
-      ctx.beginPath(); ctx.arc(-4, -e.size * 0.2, 3, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(4, -e.size * 0.2, 3, 0, Math.PI * 2); ctx.fill();
-    }
+    // Heavy charge-telegraph eye-glow now lives INSIDE renderHeavy, gated on
+    // e.chargeWindup>0 so eyes + ring + arrow fire TOGETHER during the windup
+    // (was wrongly gated on the long chargeCD tail here — fixed P2-T2).
     // Alert indicator (! when first spotting player)
     if (e.alert && e.alertTimer > 8.5) {
       ctx.font = 'bold 14px monospace';
@@ -343,6 +350,53 @@ export function renderEnemies(ctx) {
 
     ctx.restore();
   }
+}
+
+// --- Per-entity rotated heading indicator ---
+// A small head/sensor cue that points at the entity's aim/target so the
+// directional intent reads even when the camera is zoomed out. The hull stays
+// axis-fixed (translate-only); only this cue costs one save/rotate, and it's
+// already inside the off-screen cull (off-screen entities never reach here).
+// Commander is excluded — its 5-eye V + gaze blob already encode facing.
+function renderHeadingCue(ctx, e) {
+  if (e.type === EN_COMMANDER) return;
+  // Resolve target: enemies track e.target (nearestLivePlayer); fall back to the
+  // canonical player alias. Heavy uses its charge heading while telegraphing/charging.
+  let tgt = e.target || player;
+  let ang;
+  if (e.type === EN_HEAVY && (e.charging || e.chargeWindup > 0)) {
+    ang = e.chargeAngle;
+  } else if (tgt) {
+    ang = Math.atan2(tgt.y - e.y, tgt.x - e.x);
+  } else {
+    return;
+  }
+  ctx.save();
+  ctx.rotate(ang);
+  if (e.type === EN_SCOUT) {
+    // 3 sensor eyes swing to face the target (blue, red on alert).
+    ctx.fillStyle = e.alert ? '#ff5a5a' : '#5ab4ff';
+    let r = e.size * 0.7;
+    ctx.beginPath(); ctx.arc(r, 0, 1.4, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(r - 2.5, -2, 1, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(r - 2.5, 2, 1, 0, Math.PI * 2); ctx.fill();
+  } else if (e.type === EN_SENTINEL) {
+    // Forward sensor nub on the hull edge facing the gun's aim.
+    ctx.fillStyle = e.alert ? '#ff5a6e' : '#aa4a4a';
+    ctx.beginPath(); ctx.arc(e.size * 0.6, 0, 1.6, 0, Math.PI * 2); ctx.fill();
+  } else if (e.type === EN_HEAVY) {
+    // Tread-heading nub: a short wedge on the leading edge.
+    let lead = (e.charging || e.chargeWindup > 0)
+      ? (e.rogue ? 'rgba(255,40,0,0.9)' : 'rgba(255,140,0,0.9)')
+      : (e.rogue ? '#882200' : '#6a5530');
+    ctx.fillStyle = lead;
+    ctx.beginPath();
+    ctx.moveTo(e.size * 0.55, -3);
+    ctx.lineTo(e.size * 0.55 + 5, 0);
+    ctx.lineTo(e.size * 0.55, 3);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
 }
 
 // --- Scout (spider bot) ---
@@ -470,19 +524,27 @@ function renderSentinel(ctx, e) {
   let visorX = -sz * 0.35 + Math.abs(Math.sin(gameTime * 2.5)) * sz * 0.5;
   ctx.fillStyle = 'rgba(255,50,70,0.6)';
   ctx.fillRect(-sz * 0.35, -sz * 0.15, sz * 0.7, 3);
-  // Scanning eye
+  // Scanning eye — flat double-arc glow (no blur primitive; perf-safe).
+  let eyeCx = visorX + 2.5, eyeCy = -sz * 0.2 + 2.5;
+  ctx.save();
+  ctx.globalAlpha = 0.18;
+  ctx.fillStyle = '#ff3344';
+  ctx.beginPath(); ctx.arc(eyeCx, eyeCy, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 0.3;
+  ctx.beginPath(); ctx.arc(eyeCx, eyeCy, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
   ctx.fillStyle = '#ff6677';
-  ctx.shadowColor = '#ff3344'; ctx.shadowBlur = 6;
   ctx.fillRect(visorX, -sz * 0.2, 5, 5);
-  ctx.shadowBlur = 0;
   // Eye glow trail
+  ctx.save();
   ctx.globalAlpha = 0.15;
   ctx.fillStyle = '#ff3344';
   ctx.fillRect(-sz * 0.35, -sz * 0.2, visorX + sz * 0.35, 5);
-  ctx.globalAlpha = 1;
-  // Rotating turret gun (aims at player)
+  ctx.restore();
+  // Rotating turret gun (aims at nearest live player, falls back to alias)
+  let sTgt = e.target || player;
   ctx.save();
-  ctx.rotate(Math.atan2(player.y - e.y, player.x - e.x));
+  ctx.rotate(Math.atan2(sTgt.y - e.y, sTgt.x - e.x));
   // Gun barrel
   ctx.fillStyle = '#6a5555';
   ctx.fillRect(sz * 0.2, -3, sz * 0.8, 6);
@@ -614,13 +676,20 @@ function renderHeavy(ctx, e, walkOff) {
     ctx.beginPath(); ctx.arc(hs * 0.13 + wo, -hs * 0.75 - Math.random() * 6, 2 + Math.random() * 2, 0, Math.PI * 2); ctx.fill();
   }
   // Front visor / sensor
+  ctx.save();
   ctx.fillStyle = e.rogue ? '#ff3300' : '#ffaa00';
   ctx.globalAlpha = 0.7 + Math.sin(gameTime * 4) * 0.2;
   ctx.fillRect(-hs * 0.2 + wo, hs * 0.3, hs * 0.4, 3);
-  ctx.globalAlpha = 1;
-  // Charge windup telegraph
+  ctx.restore();
+  // Charge windup telegraph — eyes + ring + arrow fire TOGETHER, gated on
+  // chargeWindup (not the long chargeCD tail; bug fixed P2-T2).
   if (e.chargeWindup > 0) {
     let windPulse = 0.5 + Math.sin(gameTime * 18) * 0.25;
+    // Glowing eyes (part of the windup telegraph, fire with the ring/arrow)
+    let eGlow = 0.5 + Math.sin(gameTime * 12) * 0.4;
+    ctx.fillStyle = e.rogue ? `rgba(255,40,0,${eGlow})` : `rgba(255,100,0,${eGlow})`;
+    ctx.beginPath(); ctx.arc(-4 + wo, -hs * 0.2, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(4 + wo, -hs * 0.2, 3, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = `rgba(255,136,0,${windPulse})`;
     ctx.beginPath(); ctx.arc(0, 0, hs + 8 + Math.sin(gameTime * 14) * 3, 0, Math.PI * 2); ctx.fill();
     // Ground cracks radiate outward
@@ -722,13 +791,14 @@ function renderCommander(ctx, e) {
   ctx.beginPath();
   ctx.moveTo(0, -cs); ctx.lineTo(cs * 0.8, -cs * 0.15); ctx.lineTo(cs, 0); ctx.lineTo(cs * 0.8, cs * 0.15);
   ctx.lineTo(0, cs); ctx.lineTo(-cs * 0.8, cs * 0.15); ctx.lineTo(-cs, 0); ctx.lineTo(-cs * 0.8, -cs * 0.15); ctx.closePath(); ctx.stroke();
-  // Pulsing inner core
+  // Pulsing inner core — stacked flat-fill arcs replace the radial gradient.
   let coreP = 0.3 + Math.sin(gameTime * 3) * 0.1;
-  let cmdGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, cs * 0.4);
-  cmdGrad.addColorStop(0, `rgba(255,100,255,${coreP})`);
-  cmdGrad.addColorStop(1, 'rgba(170,68,255,0)');
-  ctx.fillStyle = cmdGrad;
+  ctx.fillStyle = `rgba(170,68,255,${coreP * 0.4})`;
   ctx.beginPath(); ctx.arc(0, 0, cs * 0.4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = `rgba(210,90,255,${coreP * 0.7})`;
+  ctx.beginPath(); ctx.arc(0, 0, cs * 0.26, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = `rgba(255,100,255,${coreP})`;
+  ctx.beginPath(); ctx.arc(0, 0, cs * 0.13, 0, Math.PI * 2); ctx.fill();
   // Multiple eyes (5 in a V-pattern)
   let eyePositions = [[-6, -cs * 0.35], [-3, -cs * 0.45], [0, -cs * 0.5], [3, -cs * 0.45], [6, -cs * 0.35]];
   for (let ep of eyePositions) {
@@ -738,11 +808,14 @@ function renderCommander(ctx, e) {
     ctx.fillStyle = '#fff';
     ctx.beginPath(); ctx.arc(ep[0] - 0.3, ep[1] - 0.3, 0.8, 0, Math.PI * 2); ctx.fill();
   }
-  // Gaze direction (all eyes look at player when alert)
+  // Gaze direction — all eyes look at the nearest live player when alert.
+  // Phantom `-e.angle` REMOVED (no jitter): the body isn't rotated by e.angle,
+  // so gaze is the raw world angle to the target.
   if (e.alert) {
     ctx.globalAlpha = 0.2;
     ctx.fillStyle = '#f4f';
-    let gAngle = Math.atan2(player.y - e.y, player.x - e.x) - e.angle;
+    let cTgt = e.target || player;
+    let gAngle = Math.atan2(cTgt.y - e.y, cTgt.x - e.x);
     ctx.beginPath(); ctx.arc(Math.cos(gAngle) * 8, -cs * 0.42 + Math.sin(gAngle) * 3, 4, 0, Math.PI * 2); ctx.fill();
     ctx.globalAlpha = 1;
   }
@@ -799,32 +872,140 @@ function renderCommander(ctx, e) {
   }
 }
 
+// Build the marine's accent-tinted shade palette from a player's accentRGB.
+// P1 [0,170,255] reproduces the canonical teal marine; P2 cool-amber
+// [255,176,48] retints the same silhouette without ever reading as a Heavy
+// (the hull stays a dark, cool, slightly-teal-biased neutral + a cyan visor).
+function accentShades(rgb) {
+  let r = rgb[0], g = rgb[1], b = rgb[2];
+  // HULL invariant: a FIXED dark cool-teal neutral for EVERY player, so the
+  // marine silhouette never reads as a Heavy (olive) — the accent is only a
+  // tint layer on the listed elements. The visor stays cyan-biased with a
+  // slight accent lean. For P1 (accent #0af / [0,170,255]) the dark-teal hull
+  // family IS the teal accent's dark shades, so P1 reads as the canonical
+  // teal marine; P2 (cool-amber) keeps the same cool hull + cyan visor and
+  // only its chevron / ring / trim / LED-ring / trail / beacon glow amber.
+  let s = (m, a) => `rgba(${(r * m) | 0},${(g * m) | 0},${(b * m) | 0},${a})`;
+  return {
+    // accent-tinted (team color):
+    accent: `rgb(${r},${g},${b})`,
+    ring: s(0.93, 1),                     // outer armor ring (P1 ≈ old #0ae)
+    shield: `rgba(${r},${g},${b},0.9)`,   // rotating shield ring stroke
+    line: `rgba(${r},${g},${b},0.18)`,    // armor panel / trim / shoulder lines
+    // dark cool-teal hull family (FIXED — never reads as Heavy olive):
+    hull: '#0c3848',                      // dark-neutral outer shell
+    coreOuter: '#0a4a5a',                 // inner armor core (flat)
+    coreInner: '#062830',
+    chest: '#0d5868',                     // chest plate
+    shoulder: '#0b4858',                  // shoulder pads
+    legs: '#3a5a6a',                      // legs
+    boot: '#2a4a5a',                      // boot tips
+    pack: '#0a3040',                      // backpack
+    // cyan-biased visor with a faint accent lean (stays clearly a cyan visor
+    // for both players → a P2 amber marine still has a cyan visor, not amber):
+    visorMid: `rgb(0,${Math.min(255, Math.round(190 + g * 0.12))},${Math.min(255, Math.round(225 + b * 0.12))})`,
+    visorEdge: `rgba(${r},${g},${b},0.35)`
+  };
+}
+
 // ===== Sprint afterimage trail =====
-export function renderPlayerTrail(ctx) {
-  for (let t of playerTrail) {
+export function renderPlayerTrail(ctx, p) {
+  if (!p) return;
+  let rgb = p.accentRGB || [0, 170, 255];
+  let trailCol = `rgb(${(rgb[0] * 0.93) | 0},${(rgb[1] * 0.93) | 0},${(rgb[2] * 0.93) | 0})`;
+  ctx.save();
+  for (let t of p.playerTrail) {
     let ta = Math.max(0, t.life / t.maxLife) * 0.3;
     ctx.save();
     ctx.globalAlpha = ta;
     ctx.translate(t.x, t.y);
     ctx.rotate(t.angle);
-    ctx.fillStyle = '#0ae';
-    ctx.beginPath(); ctx.arc(0, 0, player.size, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = trailCol;
+    ctx.beginPath(); ctx.arc(0, 0, p.size, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   }
-  ctx.globalAlpha = 1;
+  ctx.restore();
 }
 
 // ===== Player =====
-export function renderPlayer(ctx) {
-  if (!player.alive) return;
-  ctx.save();
-  ctx.translate(player.x, player.y);
-  ctx.rotate(player.angle);
-  let ps = player.size;
+export function renderPlayer(ctx, p) {
+  if (!p) return;
+  // Fully-dead (not downed) draws nothing; downed draws the collapsed body.
+  if (!p.alive && !p.downed) return;
+  let ps = p.size;
+  let pal = accentShades(p.accentRGB || [0, 170, 255]);
 
-  // Shield energy ring (subtle rotating)
+  // --- DOWNED: collapsed body + pulsing accent revive beacon ---
+  if (p.downed) {
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    // Revive beacon ring (so a teammate finds them when zoomed out)
+    let beat = 0.35 + Math.sin(gameTime * 4) * 0.25;
+    let bR = ps + 8 + Math.sin(gameTime * 4) * 4;
+    ctx.save();
+    ctx.globalAlpha = beat * 0.5;
+    ctx.strokeStyle = pal.accent;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, bR, 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = beat * 0.25;
+    ctx.beginPath(); ctx.arc(0, 0, bR - 4, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+    // Revive progress arc (fills as a teammate revives)
+    if (p.reviveProgress > 0) {
+      ctx.save();
+      ctx.globalAlpha = 0.8;
+      ctx.strokeStyle = pal.accent;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, ps + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, p.reviveProgress));
+      ctx.stroke();
+      ctx.restore();
+    }
+    // Ground shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath(); ctx.ellipse(0, ps * 0.2, ps * 1.1, ps * 0.35, 0, 0, Math.PI * 2); ctx.fill();
+    // Collapsed flattened body (no weapon, no flashlight)
+    ctx.fillStyle = pal.hull;
+    ctx.beginPath(); ctx.ellipse(0, 0, ps * 1.1, ps * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = pal.ring;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.ellipse(0, 0, ps * 1.1, ps * 0.5, 0, 0, Math.PI * 2); ctx.stroke();
+    // Dim visor sliver (still alive, just down)
+    ctx.fillStyle = pal.visorEdge;
+    ctx.beginPath(); ctx.ellipse(ps * 0.4, -ps * 0.05, ps * 0.18, ps * 0.12, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  // --- Velocity-driven gait ---
+  // p.moveCycle is pre-advanced in updatePlayer from actual displacement (never
+  // the keys map). Stride speed = how fast moveCycle is advancing this frame;
+  // we cache the last value on the player object (renderer-owned, harmless) so
+  // gait/lean scale with movement and settle to 0 when still. Fallback to a
+  // gentle gameTime bob if moveCycle is absent.
+  let mc = p.moveCycle;
+  let stride, lean;
+  if (mc != null) {
+    let prev = p._renderPrevMoveCycle != null ? p._renderPrevMoveCycle : mc;
+    let rate = Math.abs(mc - prev);            // how far moveCycle moved since last frame
+    p._renderPrevMoveCycle = mc;
+    let speed = Math.min(1, rate * 12);        // 0 (still) .. 1 (full sprint)
+    stride = Math.sin(mc) * 2 * speed;         // leg swing amplitude from velocity
+    lean = speed * 0.12;                       // slight body lean into movement
+  } else {
+    stride = Math.sin(gameTime * 12) * 2;      // absent → gentle gameTime bob (never the keys map)
+    lean = 0;
+  }
+
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(p.angle);
+  ctx.save();
+  ctx.translate(lean * ps, 0); // body leans forward (along aim) when moving
+
+  // Shield energy ring (subtle rotating, accent-tinted)
   ctx.globalAlpha = 0.08 + Math.sin(gameTime * 2) * 0.03;
-  ctx.strokeStyle = '#0df';
+  ctx.strokeStyle = pal.shield;
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.arc(0, 0, ps + 4, gameTime * 1.5, gameTime * 1.5 + Math.PI * 1.2); ctx.stroke();
   ctx.beginPath(); ctx.arc(0, 0, ps + 4, gameTime * 1.5 + Math.PI, gameTime * 1.5 + Math.PI + Math.PI * 0.6); ctx.stroke();
@@ -834,60 +1015,70 @@ export function renderPlayer(ctx) {
   ctx.fillStyle = 'rgba(0,0,0,0.25)';
   ctx.beginPath(); ctx.ellipse(0, ps * 0.3, ps * 0.9, ps * 0.3, 0, 0, Math.PI * 2); ctx.fill();
 
-  // Legs (animated walk)
-  let legAnim = Math.sin(gameTime * 12) * ((keys['KeyW'] || keys['KeyA'] || keys['KeyS'] || keys['KeyD']) ? 2 : 0);
-  ctx.strokeStyle = '#3a5a6a';
+  // Legs (velocity-driven stride-bob; settle when still)
+  ctx.strokeStyle = pal.legs;
   ctx.lineWidth = 2.5;
-  ctx.beginPath(); ctx.moveTo(-3, ps * 0.2); ctx.lineTo(-5 + legAnim, ps + 1); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(3, ps * 0.2); ctx.lineTo(5 - legAnim, ps + 1); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-3, ps * 0.2); ctx.lineTo(-5 + stride, ps + 1); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(3, ps * 0.2); ctx.lineTo(5 - stride, ps + 1); ctx.stroke();
   // Boot tips
-  ctx.fillStyle = '#2a4a5a';
-  ctx.fillRect(-7 + legAnim, ps, 4, 2);
-  ctx.fillRect(3 - legAnim, ps, 4, 2);
+  ctx.fillStyle = pal.boot;
+  ctx.fillRect(-7 + stride, ps, 4, 2);
+  ctx.fillRect(3 - stride, ps, 4, 2);
 
-  // Body armor - outer shell
-  ctx.fillStyle = '#0c3848';
+  // Body armor - dark-neutral outer shell
+  ctx.fillStyle = pal.hull;
   ctx.beginPath(); ctx.arc(0, 0, ps, 0, Math.PI * 2); ctx.fill();
 
   // Armor plate segments (4 quadrants)
-  ctx.strokeStyle = 'rgba(0,180,220,0.15)';
+  ctx.strokeStyle = pal.line;
   ctx.lineWidth = 0.5;
   ctx.beginPath(); ctx.moveTo(0, -ps); ctx.lineTo(0, ps); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(-ps, 0); ctx.lineTo(ps, 0); ctx.stroke();
 
-  // Outer armor ring
-  ctx.strokeStyle = '#0ae';
+  // Outer armor ring (accent)
+  ctx.strokeStyle = pal.ring;
   ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.arc(0, 0, ps, 0, Math.PI * 2); ctx.stroke();
 
-  // Inner armor core
-  let coreGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, ps * 0.65);
-  coreGrad.addColorStop(0, '#0a4a5a');
-  coreGrad.addColorStop(1, '#062830');
-  ctx.fillStyle = coreGrad;
+  // Inner armor core — stacked flat-fill arcs replace the radial gradient.
+  ctx.fillStyle = pal.coreOuter;
   ctx.beginPath(); ctx.arc(0, 0, ps * 0.65, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = pal.coreInner;
+  ctx.beginPath(); ctx.arc(0, 0, ps * 0.42, 0, Math.PI * 2); ctx.fill();
+
+  // Hard-edged forward shoulder wedge (reads facing instantly)
+  ctx.fillStyle = pal.shoulder;
+  ctx.beginPath();
+  ctx.moveTo(ps * 0.1, -ps * 0.7);
+  ctx.lineTo(ps * 0.85, -ps * 0.2);
+  ctx.lineTo(ps * 0.85, ps * 0.2);
+  ctx.lineTo(ps * 0.1, ps * 0.7);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = pal.line;
+  ctx.lineWidth = 0.5; ctx.stroke();
 
   // Chest plate detail
-  ctx.fillStyle = '#0d5868';
+  ctx.fillStyle = pal.chest;
   ctx.beginPath();
   ctx.moveTo(-ps * 0.3, -ps * 0.4); ctx.lineTo(ps * 0.3, -ps * 0.4);
   ctx.lineTo(ps * 0.25, ps * 0.2); ctx.lineTo(-ps * 0.25, ps * 0.2);
   ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = 'rgba(0,200,240,0.2)';
+  ctx.strokeStyle = pal.line;
   ctx.lineWidth = 0.5;
   ctx.stroke();
 
   // Shoulder pads
-  ctx.fillStyle = '#0b4858';
+  ctx.fillStyle = pal.shoulder;
   ctx.beginPath(); ctx.ellipse(-ps * 0.7, -ps * 0.1, ps * 0.35, ps * 0.2, 0.3, 0, Math.PI * 2); ctx.fill();
   ctx.beginPath(); ctx.ellipse(ps * 0.7, -ps * 0.1, ps * 0.35, ps * 0.2, -0.3, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = 'rgba(0,200,255,0.15)';
+  ctx.strokeStyle = pal.line;
   ctx.lineWidth = 0.5;
   ctx.beginPath(); ctx.ellipse(-ps * 0.7, -ps * 0.1, ps * 0.35, ps * 0.2, 0.3, 0, Math.PI * 2); ctx.stroke();
   ctx.beginPath(); ctx.ellipse(ps * 0.7, -ps * 0.1, ps * 0.35, ps * 0.2, -0.3, 0, Math.PI * 2); ctx.stroke();
 
   // Weapon arm (tactical rail) - with recoil bob
-  let rcOff = player.recoilOffset || 0;
+  let rcOff = p.recoilOffset || 0;
+  let w = weapons[p.curWeapon];
   ctx.save();
   ctx.translate(-rcOff, 0); // recoil pushes weapon backward
   ctx.fillStyle = '#556';
@@ -900,20 +1091,19 @@ export function renderPlayer(ctx) {
     ctx.beginPath(); ctx.moveTo(gx, -2); ctx.lineTo(gx, 2); ctx.stroke();
   }
   // Muzzle brake
-  let w = weapons[player.curWeapon];
   ctx.fillStyle = '#444';
   ctx.fillRect(ps + 7, -3.5, 3, 7);
   ctx.fillStyle = '#333';
   ctx.fillRect(ps + 9, -2.5, 2, 5);
-  // Muzzle glow
+  // Muzzle glow (tinted by current weapon color)
   ctx.fillStyle = w.color;
   ctx.globalAlpha = 0.5 + Math.sin(gameTime * 10) * 0.3;
   ctx.beginPath(); ctx.arc(ps + 11, 0, 3, 0, Math.PI * 2); ctx.fill();
   ctx.globalAlpha = 1;
 
   // Muzzle flash starburst (bright directional flash when shooting)
-  if (player.muzzleFlash > 0) {
-    let mfAlpha = player.muzzleFlash / 0.05; // 1.0 at start, fades to 0
+  if (p.muzzleFlash > 0) {
+    let mfAlpha = p.muzzleFlash / 0.05; // 1.0 at start, fades to 0
     let muzzleTip = ps + 12;
     let flashSize = w.pellets > 1 ? 18 : 12;
     // Hot white core
@@ -933,19 +1123,19 @@ export function renderPlayer(ctx) {
       ctx.lineTo(muzzleTip + Math.cos(sa) * sLen, Math.sin(sa) * sLen);
       ctx.stroke();
     }
-    // Warm glow halo
+    // Warm glow halo — stacked flat-fill arcs replace the radial gradient.
     ctx.globalAlpha = mfAlpha * 0.4;
-    let mfGrad = ctx.createRadialGradient(muzzleTip, 0, 0, muzzleTip, 0, flashSize);
-    mfGrad.addColorStop(0, 'rgba(255,240,180,0.6)');
-    mfGrad.addColorStop(0.5, 'rgba(255,180,80,0.3)');
-    mfGrad.addColorStop(1, 'rgba(255,100,20,0)');
-    ctx.fillStyle = mfGrad;
+    ctx.fillStyle = 'rgba(255,100,20,0.18)';
     ctx.beginPath(); ctx.arc(muzzleTip, 0, flashSize, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,180,80,0.3)';
+    ctx.beginPath(); ctx.arc(muzzleTip, 0, flashSize * 0.6, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,240,180,0.6)';
+    ctx.beginPath(); ctx.arc(muzzleTip, 0, flashSize * 0.3, 0, Math.PI * 2); ctx.fill();
     ctx.globalAlpha = 1;
   }
   ctx.restore(); // end recoil translate
 
-  // Flashlight cone
+  // Flashlight cone (identical, warm — not accent)
   ctx.fillStyle = 'rgba(255,255,220,0.15)';
   ctx.beginPath();
   ctx.moveTo(ps * 0.5, -ps * 0.5);
@@ -955,59 +1145,78 @@ export function renderPlayer(ctx) {
   ctx.closePath();
   ctx.fill();
 
-  // Helmet visor (animated scan)
+  // Helmet visor (animated scan, accent-tinted) — flat fill (no gradient needed).
   let visorGlow = 0.7 + Math.sin(gameTime * 4) * 0.15;
-  let visorGrad = ctx.createLinearGradient(-4, 0, 6, 0);
-  visorGrad.addColorStop(0, 'rgba(0,180,220,0.3)');
-  visorGrad.addColorStop(0.5, `rgba(0,220,255,${visorGlow})`);
-  visorGrad.addColorStop(1, 'rgba(0,180,220,0.3)');
-  ctx.fillStyle = visorGrad;
+  ctx.save();
+  ctx.globalAlpha = visorGlow;
+  ctx.fillStyle = pal.visorMid;
   ctx.beginPath();
   ctx.ellipse(ps * 0.25, 0, ps * 0.22, ps * 0.35, 0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.restore();
+  // Visor edge sheen
+  ctx.strokeStyle = pal.visorEdge;
+  ctx.lineWidth = 0.5;
+  ctx.beginPath(); ctx.ellipse(ps * 0.25, 0, ps * 0.22, ps * 0.35, 0, 0, Math.PI * 2); ctx.stroke();
   // Visor highlight
   ctx.fillStyle = 'rgba(255,255,255,0.3)';
   ctx.beginPath(); ctx.ellipse(ps * 0.28, -ps * 0.1, ps * 0.08, ps * 0.12, 0.2, 0, Math.PI * 2); ctx.fill();
   // Visor scan line
   let scanY = Math.sin(gameTime * 6) * ps * 0.25;
-  ctx.strokeStyle = 'rgba(0,255,255,0.3)';
+  ctx.strokeStyle = pal.line;
   ctx.lineWidth = 0.5;
   ctx.beginPath(); ctx.moveTo(ps * 0.05, scanY); ctx.lineTo(ps * 0.45, scanY); ctx.stroke();
 
+  // Bright nose chevron in accent — sharp facing tell at the front edge.
+  ctx.fillStyle = pal.accent;
+  ctx.beginPath();
+  ctx.moveTo(ps * 0.95, 0);
+  ctx.lineTo(ps * 0.62, -ps * 0.28);
+  ctx.lineTo(ps * 0.72, 0);
+  ctx.lineTo(ps * 0.62, ps * 0.28);
+  ctx.closePath(); ctx.fill();
+
   // Backpack/jetpack detail
-  ctx.fillStyle = '#0a3040';
+  ctx.fillStyle = pal.pack;
   ctx.fillRect(-ps * 0.3, -ps * 0.6, ps * 0.25, ps * 0.5);
-  ctx.strokeStyle = 'rgba(0,200,255,0.1)';
+  ctx.strokeStyle = pal.line;
   ctx.lineWidth = 0.5;
   ctx.strokeRect(-ps * 0.3, -ps * 0.6, ps * 0.25, ps * 0.5);
-  // Status LED on backpack
-  let ledCol = player.hp > player.maxHp * 0.5 ? '#0f0' : player.hp > player.maxHp * 0.25 ? '#fa0' : '#f00';
-  ctx.fillStyle = ledCol;
+  // Status LED ring on backpack (health-coded, accent-framed)
+  let ledCol = p.hp > p.maxHp * 0.5 ? '#0f0' : p.hp > p.maxHp * 0.25 ? '#fa0' : '#f00';
+  ctx.save();
   ctx.globalAlpha = 0.6 + Math.sin(gameTime * 8) * 0.3;
+  ctx.fillStyle = ledCol;
   ctx.beginPath(); ctx.arc(-ps * 0.18, -ps * 0.5, 1.5, 0, Math.PI * 2); ctx.fill();
-  ctx.globalAlpha = 1;
+  ctx.strokeStyle = pal.accent;
+  ctx.lineWidth = 0.5;
+  ctx.beginPath(); ctx.arc(-ps * 0.18, -ps * 0.5, 2.6, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
 
-  // Power-up aura
+  // Power-up aura (type/color stays SHARED powerUp; drawn on this player)
   if (powerUp.type) {
     let puC = powerUp.type === 'speed' ? [0, 255, 255] : powerUp.type === 'damage' ? [255, 68, 255] : [68, 255, 68];
+    ctx.save();
     ctx.globalAlpha = 0.12 + Math.sin(gameTime * 6) * 0.06;
     ctx.strokeStyle = `rgb(${puC[0]},${puC[1]},${puC[2]})`;
     ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(0, 0, ps + 6, 0, Math.PI * 2); ctx.stroke();
-    ctx.globalAlpha = 1;
+    ctx.restore();
   }
 
-  ctx.restore();
+  ctx.restore(); // end lean translate
+  ctx.restore(); // end player transform
 
-  // Invulnerability flash (shield bubble effect)
-  if (player.invuln > 0) {
+  // Invulnerability flash (shield bubble effect) — read off this player
+  if (p.invuln > 0) {
     let invAlpha = Math.sin(gameTime * 25) * 0.2 + 0.15;
+    ctx.save();
     ctx.globalAlpha = invAlpha;
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(player.x, player.y, player.size + 4, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size + 4, 0, Math.PI * 2); ctx.stroke();
     ctx.fillStyle = 'rgba(200,240,255,0.08)';
-    ctx.beginPath(); ctx.arc(player.x, player.y, player.size + 3, 0, Math.PI * 2); ctx.fill();
-    ctx.globalAlpha = 1;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size + 3, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
   }
 }

@@ -1,6 +1,6 @@
 // VOID PROTOCOL — Input Handling
 
-import { state, player, showMap, mouseDown, set } from './state.js';
+import { state, showMap, mouseDown, set } from './state.js';
 import { ST_PLAY, ST_PAUSE } from './constants.js';
 import { W, H } from './canvas.js';
 import { weapons } from '../entities/weapons.js';
@@ -8,6 +8,11 @@ import { weapons } from '../entities/weapons.js';
 export const keys = {};
 export let mouseX = 0;
 export let mouseY = 0;
+
+// One-shot wheel cycle accumulator. The wheel handler adds ±1 per notch; the
+// kbm input source consumes and zeroes it on poll(), folding it into
+// weaponSwitchEdge so updatePlayer() applies the switch (single consumer).
+let wheelDelta = 0;
 
 // Last device used for input — drives device-aware tutorial glyphs.
 // 'keyboard' on keydown, 'mouse' on mousemove/mousedown.
@@ -18,14 +23,6 @@ export function getLastInputDevice() { return lastInputDevice; }
 // only within this module — re-exported primitives won't track updates).
 export function getMouseX() { return mouseX; }
 export function getMouseY() { return mouseY; }
-
-function cycleWeapon(dir) {
-    let c = player.curWeapon;
-    for (let i = 0; i < weapons.length; i++) {
-        c = (c + dir + weapons.length) % weapons.length;
-        if (c === 0 || player.ammo[c] > 0) { player.curWeapon = c; break; }
-    }
-}
 
 // ============================================================
 // Input-source CONTRACT
@@ -52,7 +49,7 @@ function cycleWeapon(dir) {
 //   mapHeld         bool    map view held this frame (Tab)
 //   type            string  'kbm' | 'pad'
 //   padIndex        number  Gamepad API index, or null for kbm
-//   rumble          fn      (strong,weak,ms) => void — no-op for kbm
+//   rumble          fn      (ms,weak,strong) => void — no-op for kbm
 // ============================================================
 
 // Keyboard + mouse input source. Reports a per-frame contract snapshot from the
@@ -83,9 +80,13 @@ export function createKbmInputSource() {
                 }
             }
 
-            // Weapon cycle (Q rising edge → +1)
+            // Weapon cycle: Q rising edge (+1) or a queued wheel notch (±1).
+            // The wheel accumulator is consumed and zeroed here regardless, so a
+            // notch produces exactly one cycle step (no double-switch, no carry).
             let weaponSwitchEdge = 0;
             if (playing && keys['KeyQ'] && !prevKeys['KeyQ']) weaponSwitchEdge = 1;
+            else if (playing && wheelDelta !== 0) weaponSwitchEdge = wheelDelta > 0 ? 1 : -1;
+            wheelDelta = 0;
 
             // Interact (E)
             const interact = !!keys['KeyE'];
@@ -161,14 +162,10 @@ export function setupInput() {
         if (state === ST_PLAY && e.code === 'Escape') pauseGame();
         if (state === ST_PAUSE && e.code === 'Escape') resumeGame();
         if (e.code === 'Tab' && state === ST_PLAY) set('showMap', true);
-        // weapon select 1-N
-        if (state === ST_PLAY && e.code.startsWith('Digit')) {
-            let idx = parseInt(e.code.slice(5), 10) - 1;
-            if (idx >= 0 && idx < weapons.length && (idx === 0 || player.ammo[idx] > 0)) player.curWeapon = idx;
-        }
-        if (state === ST_PLAY && e.code === 'KeyQ') {
-            cycleWeapon(1);
-        }
+        // Weapon select (Digit) / cycle (Q) are NOT mutated here anymore — the
+        // kbm input source reports them as weaponSelect / weaponSwitchEdge from
+        // keys{}, and updatePlayer() is the single consumer that applies them
+        // to players[0]. keydown only records the raw key into keys{} (above).
     });
 
     window.addEventListener('keyup', e => {
@@ -180,7 +177,11 @@ export function setupInput() {
     window.addEventListener('mousedown', e => { if (e.button === 0) { set('mouseDown', true); lastInputDevice = 'mouse'; } });
     window.addEventListener('mouseup', e => { if (e.button === 0) set('mouseDown', false); });
     window.addEventListener('wheel', e => {
-        if (state === ST_PLAY) cycleWeapon(e.deltaY > 0 ? 1 : -1);
+        // Wheel no longer mutates curWeapon directly — it queues a one-shot
+        // cycle direction that the kbm source folds into weaponSwitchEdge on its
+        // next poll(), so updatePlayer() remains the single weapon-switch
+        // consumer (no double-switch path).
+        if (state === ST_PLAY) wheelDelta += e.deltaY > 0 ? 1 : -1;
     });
     window.addEventListener('contextmenu', e => e.preventDefault());
 

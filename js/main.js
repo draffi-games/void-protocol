@@ -9,6 +9,7 @@ import * as S from './core/state.js';
 import { set, resetLevelState } from './core/state.js';
 import { W, H } from './core/canvas.js'; // also side-effect: sets up canvases and resize listener
 import { setupInput, clearInput, createKbmInputSource } from './core/input.js';
+import { setupGamepads, updateGamepads, createPadInputSource } from './core/gamepad.js';
 import { updateCamera } from './core/camera.js';
 import { reviveTick, resetCoop, _setCoopGameOver, _setCoopCreateEnemy } from './core/coop.js';
 import { particlePool, projPool, hexToRgb } from './core/utils.js';
@@ -58,19 +59,11 @@ window.startGame = startGame;
 window.nextLevel = nextLevel;
 
 // ============================================================
-// Player spawn plan
-// ------------------------------------------------------------
-// initLevel materializes S.players from these configs. Single-player default
-// is one P1 config (current teal accent). P2-T4 (menu toggle) / P2-T1 (gamepad
-// hot-join) mutate this list to add a P2 config with its own input source.
-// Each config gets a fresh kbm input source at spawn time if it has none.
-let pendingPlayerConfigs = [{ id: 0, accent: '#0af', accentRGB: [0, 170, 255] }];
-
-// ============================================================
 // Game Flow
 // ============================================================
 function startGame() {
     clearInput();
+    set('players', []); // fresh roster — initLevel builds it from the menu P2 toggle
     set('state', ST_PLAY);
     set('level', 1);
     set('totalKills', 0);
@@ -91,12 +84,21 @@ function initLevel() {
     initTextures();
     generateLevel(S.level);
 
-    // Spawn players from the pending configs; P1 (and any config without an
-    // explicit input source) gets a fresh keyboard+mouse source.
-    initPlayers(pendingPlayerConfigs.map(cfg => ({
-        ...cfg,
-        input: cfg.input || createKbmInputSource(),
-    })));
+    // Build the level roster. On a fresh run S.players is empty -> P1 (keyboard+
+    // mouse) plus an optional P2 (gamepad) when the menu toggle is ON. On a level
+    // transition S.players already holds the live roster (incl. a hot-joined P2),
+    // so carry it forward — co-op survives the level change; makePlayer re-spawns
+    // each at full hp / start-room position, reusing the existing input source.
+    let configs;
+    if (S.players.length > 0) {
+        configs = S.players.map(p => ({ id: p.id, accent: p.accent, accentRGB: p.accentRGB, input: p.input }));
+    } else {
+        configs = [{ id: 0, accent: '#0af', accentRGB: [0, 170, 255], input: createKbmInputSource() }];
+        if (window.__p2pending) {
+            configs.push({ id: 1, accent: '#ffb030', accentRGB: [255, 176, 48], input: createPadInputSource(0) });
+        }
+    }
+    initPlayers(configs);
 
     // Starting ammo by level (every player)
     for (const p of S.players) {
@@ -147,8 +149,11 @@ function updatePlayer(p, dt) {
 
     let mx = inp.moveX, my = inp.moveY;
 
-    // Normalize diagonal
-    if (mx !== 0 && my !== 0) { let l = Math.sqrt(2); mx /= l; my /= l; }
+    // Normalize diagonal — ONLY for the digital kbm vector (components are
+    // -1/0/1, so a diagonal is √2 too fast). The pad's left stick is already a
+    // radially-deadzoned analog vector (magnitude ≤ 1); dividing it by √2 would
+    // wrongly shrink analog movement, so skip it for vector-aim (pad) sources.
+    if (inp.aimMode !== 'vector' && mx !== 0 && my !== 0) { let l = Math.sqrt(2); mx /= l; my /= l; }
 
     // Sprint
     let sprinting = inp.sprint;
@@ -242,6 +247,25 @@ function updatePlayer(p, dt) {
             let wx = (inp.aimScreenX - W / 2) / S.zoom + (S.camX + W / 2);
             let wy = (inp.aimScreenY - H / 2) / S.zoom + (S.camY + H / 2);
             p.angle = Math.atan2(wy - p.y, wx - p.x);
+        }
+    }
+
+    // Weapon switching — the SINGLE consumer of the input-source contract's
+    // weaponSwitchEdge / weaponSelect, for EVERY player (kbm P1 + any pad).
+    // The kbm source reports these from Q / wheel / Digit keys (input.js no
+    // longer mutates curWeapon directly), so single-player switching is
+    // byte-identical: same key → same one-step switch, applied exactly once.
+    //   - weaponSelect >= 0: jump to that slot if usable (pistol slot 0 always ok)
+    //   - weaponSwitchEdge != 0: cycle in that direction, skipping empty slots
+    //     (pistol always ok) — mirrors input.js's old cycleWeapon predicate.
+    if (inp.weaponSelect >= 0) {
+        let i = inp.weaponSelect;
+        if (i < weapons.length && (i === 0 || p.ammo[i] > 0)) p.curWeapon = i;
+    } else if (inp.weaponSwitchEdge !== 0) {
+        let c = p.curWeapon;
+        for (let i = 0; i < weapons.length; i++) {
+            c = (c + inp.weaponSwitchEdge + weapons.length) % weapons.length;
+            if (c === 0 || p.ammo[c] > 0) { p.curWeapon = c; break; }
         }
     }
 
@@ -471,6 +495,9 @@ function updatePlayer(p, dt) {
 // ============================================================
 function update(dt) {
     if (S.state !== ST_PLAY) return;
+    // Poll gamepads first so pause/hot-join/weapon-switch land this frame.
+    // (No-op when there is no pad / no Gamepad API.)
+    updateGamepads(dt);
     set('gameTime', S.gameTime + dt);
     set('totalTime', S.totalTime + dt);
 
@@ -534,12 +561,14 @@ function gameLoop(timestamp) {
     }
 
     if (S.state === ST_MENU) {
+        updateGamepads(dt); // menu focus + A/Start confirm via gamepad
         set('gameTime', S.gameTime + dt);
         render();
     } else if (S.state === ST_PLAY) {
         update(dt);
         render();
     } else if (S.state === ST_PAUSE) {
+        updateGamepads(dt); // pad Start resumes from pause
         render();
     }
 
@@ -550,6 +579,7 @@ function gameLoop(timestamp) {
 // Bootstrap
 // ============================================================
 setupInput();
+setupGamepads();
 requestAnimationFrame(ts => {
     lastTime = ts;
     requestAnimationFrame(gameLoop);
