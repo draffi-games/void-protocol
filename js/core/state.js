@@ -50,8 +50,22 @@ export let collapseWalls = [];
 export let corpses = [];
 export let dynamicLights = [];
 
-// --- Player ---
+// --- Players (co-op spine) ---
+// PLAYER ALIAS INVARIANT:
+//   `players` is the canonical container; `player` is an ALIAS pointing at
+//   players[0]. Un-parameterized readers (collision keycards, lighting,
+//   tiles, effects, hud, panels) import `player` directly and must keep
+//   resolving to P1. To preserve that:
+//     - NEVER reassign an individual player object via set() — mutate its
+//       fields IN PLACE.
+//     - Only reassign the players[] CONTAINER via set('players', value);
+//       that case re-points the `player` alias to value[0].
+//   With players.length===1 (the default) this is byte-identical to today.
+export let players = [];
 export let player = {};
+
+// --- Camera zoom (co-op spine) ---
+export let zoom = 1;
 
 // --- Timers & Flags ---
 export let flickerTimer = 0, flickerDuration = 0, flickering = false;
@@ -79,7 +93,7 @@ export let bossTarget = null;
 export let bossIntroTimer = 0;
 export let bossIntroRoom = null;
 export let killStreak = 0, killStreakTimer = 0;
-export let streakAnnounce = '', streakAnnounceTimer = 0, streakAnnounceText = '', streakAnnounceColor = '#ff0';
+export let streakAnnounceTimer = 0, streakAnnounceText = '', streakAnnounceColor = '#ff0';
 
 // --- HUD State ---
 export let hudSegFlicker = [];
@@ -102,72 +116,6 @@ export let mouseDown = false;
 // we provide a single setter function for primitive values.
 // Usage: set('state', ST_PLAY)
 // ============================================================
-const stateRef = {
-    get state() { return state; },
-    get gameTime() { return gameTime; },
-    get level() { return level; },
-    get difficulty() { return difficulty; },
-    get showMap() { return showMap; },
-    get camX() { return camX; },
-    get camY() { return camY; },
-    get shakeX() { return shakeX; },
-    get shakeY() { return shakeY; },
-    get shakeMag() { return shakeMag; },
-    get dmgFlash() { return dmgFlash; },
-    get killFlash() { return killFlash; },
-    get hitStopTimer() { return hitStopTimer; },
-    get chromatic() { return chromatic; },
-    get gameSpeed() { return gameSpeed; },
-    get lastKillSlowMo() { return lastKillSlowMo; },
-    get totalKills() { return totalKills; },
-    get totalTime() { return totalTime; },
-    get levelKills() { return levelKills; },
-    get mapW() { return mapW; },
-    get mapH() { return mapH; },
-    get flickerTimer() { return flickerTimer; },
-    get flickerDuration() { return flickerDuration; },
-    get flickering() { return flickering; },
-    get roomAlert() { return roomAlert; },
-    get roomAlertTimer() { return roomAlertTimer; },
-    get airdropTimer() { return airdropTimer; },
-    get collapseTimer() { return collapseTimer; },
-    get collapseTriggered() { return collapseTriggered; },
-    get alarmActive() { return alarmActive; },
-    get alarmTimer() { return alarmTimer; },
-    get miniBossThreshold() { return miniBossThreshold; },
-    get lastHitAngle() { return lastHitAngle; },
-    get lastHitTimer() { return lastHitTimer; },
-    get toxicDmgAccum() { return toxicDmgAccum; },
-    get toxicFootprintTimer() { return toxicFootprintTimer; },
-    get sprintDustTimer() { return sprintDustTimer; },
-    get footprintTimer() { return footprintTimer; },
-    get lockedDoorMsg() { return lockedDoorMsg; },
-    get lockedDoorTimer() { return lockedDoorTimer; },
-    get countdownActive() { return countdownActive; },
-    get countdownTime() { return countdownTime; },
-    get terminalHacked() { return terminalHacked; },
-    get hackProgress() { return hackProgress; },
-    get exitOpen() { return exitOpen; },
-    get bossIntroTimer() { return bossIntroTimer; },
-    get killStreak() { return killStreak; },
-    get killStreakTimer() { return killStreakTimer; },
-    get streakAnnounceTimer() { return streakAnnounceTimer; },
-    get streakAnnounceText() { return streakAnnounceText; },
-    get streakAnnounceColor() { return streakAnnounceColor; },
-    get hudPrevHp() { return hudPrevHp; },
-    get hudArmorShimmer() { return hudArmorShimmer; },
-    get hudKillStreakLabel() { return hudKillStreakLabel; },
-    get hudKillStreakLabelTimer() { return hudKillStreakLabelTimer; },
-    get introTimer() { return introTimer; },
-    get introLevel() { return introLevel; },
-    get cinematicTimer() { return cinematicTimer; },
-    get cinematicType() { return cinematicType; },
-    get roomFlashTimer() { return roomFlashTimer; },
-    get roomFlashName() { return roomFlashName; },
-    get roomFlashImportant() { return roomFlashImportant; },
-    get mouseDown() { return mouseDown; },
-};
-
 export function set(key, value) {
     switch (key) {
         case 'state': state = value; break;
@@ -210,7 +158,9 @@ export function set(key, value) {
         case 'collapseWalls': collapseWalls = value; break;
         case 'corpses': corpses = value; break;
         case 'dynamicLights': dynamicLights = value; break;
-        case 'player': player = value; break;
+        case 'players': players = value; player = players[0]; break;
+        case 'player': players[0] = value; player = players[0]; break;
+        case 'zoom': zoom = value; break;
         case 'flickerTimer': flickerTimer = value; break;
         case 'flickerDuration': flickerDuration = value; break;
         case 'flickering': flickering = value; break;
@@ -244,7 +194,6 @@ export function set(key, value) {
         case 'bossIntroRoom': bossIntroRoom = value; break;
         case 'killStreak': killStreak = value; break;
         case 'killStreakTimer': killStreakTimer = value; break;
-        case 'streakAnnounce': streakAnnounce = value; break;
         case 'streakAnnounceTimer': streakAnnounceTimer = value; break;
         case 'streakAnnounceText': streakAnnounceText = value; break;
         case 'streakAnnounceColor': streakAnnounceColor = value; break;
@@ -301,6 +250,8 @@ export function resetLevelState() {
     corpses = [];
     dynamicLights = [];
     killFlash = 0; hitStopTimer = 0;
+    hudKillStreakLabel = ''; hudKillStreakLabelTimer = 0;
+    hudSegFlicker = []; hudArmorShimmer = 0;
     bossInView = null;
     bossTarget = null;
     bossIntroTimer = 0;

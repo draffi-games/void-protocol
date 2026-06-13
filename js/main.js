@@ -4,25 +4,26 @@
 "use strict";
 
 // === Core ===
-import { ST_MENU, ST_PLAY, ST_PAUSE, T, ROOM_SERVER, ROOM_BOSS, ROOM_ARMORY, DIFF } from './core/constants.js';
+import { ST_MENU, ST_PLAY, ST_PAUSE, T, ROOM_SERVER, ROOM_EXIT, ROOM_BOSS, ROOM_ARMORY, DIFF } from './core/constants.js';
 import * as S from './core/state.js';
 import { set, resetLevelState } from './core/state.js';
-import './core/canvas.js'; // side-effect: sets up canvases and resize listener
-import { keys, getMouseX, getMouseY, setupInput } from './core/input.js';
+import { W, H } from './core/canvas.js'; // also side-effect: sets up canvases and resize listener
+import { setupInput, clearInput, createKbmInputSource } from './core/input.js';
 import { updateCamera } from './core/camera.js';
+import { reviveTick, resetCoop, _setCoopGameOver, _setCoopCreateEnemy } from './core/coop.js';
 import { particlePool, projPool, hexToRgb } from './core/utils.js';
 
 // === Audio ===
-import { SFX, stepTimer, setStepTimer } from './audio/sfx.js';
+import { SFX } from './audio/sfx.js';
 
 // === Level ===
 import { generateLevel } from './level/generator.js';
 import { initTextures } from './level/textures.js';
-import { registerHazardDeps, explodeBarrel } from './level/hazards.js';
+import { registerHazardDeps, explodeBarrel, updateBarrels } from './level/hazards.js';
 
 // === Entities ===
 import { weapons } from './entities/weapons.js';
-import { initPlayer } from './entities/player.js';
+import { initPlayers } from './entities/player.js';
 import { createEnemy, updateEnemies, spawnCountdownEnemies, updateWorldSystems, _setEnemiesGameOver } from './entities/enemies.js';
 import { updateProjectiles, _setProjectilesExplodeBarrel } from './entities/projectiles.js';
 
@@ -44,6 +45,8 @@ import { showPanel, gameOver, winLevel, victory } from './ui/panels.js';
 _setCombatCreateEnemy(createEnemy);
 _setCombatGameOver(gameOver);
 _setEnemiesGameOver(gameOver);
+_setCoopGameOver(gameOver);
+_setCoopCreateEnemy(createEnemy);
 _setWeaponsExplodeBarrel(explodeBarrel);
 _setProjectilesExplodeBarrel(explodeBarrel);
 registerHazardDeps({ SFX, spawnSparks, addDynamicLight, addDecal, damageEnemy, damagePlayer, addKillFeed });
@@ -55,9 +58,19 @@ window.startGame = startGame;
 window.nextLevel = nextLevel;
 
 // ============================================================
+// Player spawn plan
+// ------------------------------------------------------------
+// initLevel materializes S.players from these configs. Single-player default
+// is one P1 config (current teal accent). P2-T4 (menu toggle) / P2-T1 (gamepad
+// hot-join) mutate this list to add a P2 config with its own input source.
+// Each config gets a fresh kbm input source at spawn time if it has none.
+let pendingPlayerConfigs = [{ id: 0, accent: '#0af', accentRGB: [0, 170, 255] }];
+
+// ============================================================
 // Game Flow
 // ============================================================
 function startGame() {
+    clearInput();
     set('state', ST_PLAY);
     set('level', 1);
     set('totalKills', 0);
@@ -68,6 +81,7 @@ function startGame() {
 
 function initLevel() {
     resetLevelState();
+    resetCoop(); // clear the one-shot game-over latch for the new run/level
 
     // Clear pools
     particlePool.clear();
@@ -76,11 +90,19 @@ function initLevel() {
     // Generate world
     initTextures();
     generateLevel(S.level);
-    initPlayer();
 
-    // Starting ammo by level
-    if (S.level >= 2) { S.player.ammo[1] = 100; S.player.ammo[2] = 12; }
-    if (S.level >= 3) { S.player.ammo[3] = 30; S.player.ammo[4] = 80; }
+    // Spawn players from the pending configs; P1 (and any config without an
+    // explicit input source) gets a fresh keyboard+mouse source.
+    initPlayers(pendingPlayerConfigs.map(cfg => ({
+        ...cfg,
+        input: cfg.input || createKbmInputSource(),
+    })));
+
+    // Starting ammo by level (every player)
+    for (const p of S.players) {
+        if (S.level >= 2) { p.ammo[1] = 100; p.ammo[2] = 12; }
+        if (S.level >= 3) { p.ammo[3] = 30; p.ammo[4] = 80; }
+    }
 
     // Level intro cinematic
     set('introTimer', 1.5);
@@ -93,6 +115,7 @@ function initLevel() {
 }
 
 function nextLevel() {
+    clearInput();
     set('level', S.level + 1);
     if (S.level > 3) {
         victory();
@@ -105,110 +128,141 @@ function nextLevel() {
 
 // ============================================================
 // Player Update (movement, interaction, pickup collection)
-// ============================================================
-function updatePlayer(dt) {
-    if (!S.player.alive) return;
+// ------------------------------------------------------------
+// Per-player: takes the player object `p`. All raw input is read from the
+// per-player input source (p.input) — never the global keys{}/mouse — and all
+// cosmetic accumulators live on `p` so two players don't share one cadence.
+// powerUp stays SHARED (S.powerUp), as do the level-wide room/alarm timers.
+//
+// REVIVE_RADIUS: canonical revive distance is owned by coop.js (P1-T5). It is
+// mirrored here so the revive-hold accumulation works before/independent of
+// coop.js landing; the no-teammate single-player path never touches it.
+const REVIVE_RADIUS = 40;
 
-    let mx = 0, my = 0;
-    if (keys['KeyW'] || keys['ArrowUp']) my = -1;
-    if (keys['KeyS'] || keys['ArrowDown']) my = 1;
-    if (keys['KeyA'] || keys['ArrowLeft']) mx = -1;
-    if (keys['KeyD'] || keys['ArrowRight']) mx = 1;
+function updatePlayer(p, dt) {
+    if (!p.alive) return;
+
+    // Per-frame input snapshot from this player's source (kbm or pad).
+    const inp = p.input.poll();
+
+    let mx = inp.moveX, my = inp.moveY;
 
     // Normalize diagonal
     if (mx !== 0 && my !== 0) { let l = Math.sqrt(2); mx /= l; my /= l; }
 
     // Sprint
-    let sprinting = keys['ShiftLeft'] || keys['ShiftRight'];
+    let sprinting = inp.sprint;
     let spdMul = 1;
-    if (sprinting && S.player.stamina > 0 && (mx !== 0 || my !== 0)) {
-        spdMul = S.player.sprintMul;
-        S.player.stamina -= 30 * dt;
-        if (S.player.stamina < 0) S.player.stamina = 0;
+    if (sprinting && p.stamina > 0 && (mx !== 0 || my !== 0)) {
+        spdMul = p.sprintMul;
+        p.stamina -= 30 * dt;
+        if (p.stamina < 0) p.stamina = 0;
     } else {
-        S.player.stamina = Math.min(S.player.maxStamina, S.player.stamina + 15 * dt);
+        p.stamina = Math.min(p.maxStamina, p.stamina + 15 * dt);
     }
 
-    let spd = S.player.spd * spdMul * (S.powerUp.type === 'speed' ? 1.5 : 1) * dt;
-    let nx = S.player.x + mx * spd;
-    let ny = S.player.y + my * spd;
+    let spd = p.spd * spdMul * (S.powerUp.type === 'speed' ? 1.5 : 1) * dt;
+    let nx = p.x + mx * spd;
+    let ny = p.y + my * spd;
 
     // Axis-separated collision
-    if (canWalk(nx, S.player.y, 5)) S.player.x = nx;
-    if (canWalk(S.player.x, ny, 5)) S.player.y = ny;
+    if (canWalk(nx, p.y, 5)) p.x = nx;
+    if (canWalk(p.x, ny, 5)) p.y = ny;
 
-    // Footstep sounds
+    // Velocity gait: advance moveCycle from actual displacement after the move.
+    let dist = Math.hypot(p.x - p.lastX, p.y - p.lastY);
+    p.moveCycle += dist * 0.06;
+    p.lastX = p.x;
+    p.lastY = p.y;
+
+    // Footstep sounds (per-player cadence)
     if (mx !== 0 || my !== 0) {
-        let st = stepTimer + dt;
+        let st = p.stepTimer + dt;
         let stepInterval = sprinting ? 0.25 : 0.4;
         if (st > stepInterval) { st = 0; SFX.step(); }
-        setStepTimer(st);
+        p.stepTimer = st;
     }
 
     // Sprint dust clouds
     if (sprinting && spdMul > 1 && (mx !== 0 || my !== 0)) {
-        set('sprintDustTimer', S.sprintDustTimer + dt);
-        if (S.sprintDustTimer >= 0.15) {
-            set('sprintDustTimer', 0);
+        p.sprintDustTimer += dt;
+        if (p.sprintDustTimer >= 0.15) {
+            p.sprintDustTimer = 0;
             for (let i = 0; i < 3; i++) {
-                let p = particlePool.get();
-                p.x = S.player.x - mx * 8 + (Math.random() - 0.5) * 10;
-                p.y = S.player.y - my * 8 + (Math.random() - 0.5) * 10;
-                p.vx = -mx * 20 + (Math.random() - 0.5) * 25;
-                p.vy = -my * 20 + (Math.random() - 0.5) * 25;
-                p.life = 0.35 + Math.random() * 0.2; p.maxLife = p.life;
-                p.r = 160; p.g = 150; p.b = 130;
-                p.size = 2.5 + Math.random() * 2; p.grav = false; p.type = 'spark';
+                let pp = particlePool.get();
+                pp.x = p.x - mx * 8 + (Math.random() - 0.5) * 10;
+                pp.y = p.y - my * 8 + (Math.random() - 0.5) * 10;
+                pp.vx = -mx * 20 + (Math.random() - 0.5) * 25;
+                pp.vy = -my * 20 + (Math.random() - 0.5) * 25;
+                pp.life = 0.35 + Math.random() * 0.2; pp.maxLife = pp.life;
+                pp.r = 160; pp.g = 150; pp.b = 130;
+                pp.size = 2.5 + Math.random() * 2; pp.grav = false; pp.type = 'spark';
             }
         }
     } else {
-        set('sprintDustTimer', 0);
+        p.sprintDustTimer = 0;
     }
 
     // Footprint decals
     if (mx !== 0 || my !== 0) {
-        set('footprintTimer', S.footprintTimer + dt);
+        p.footprintTimer += dt;
         let fpInterval = sprinting ? 0.3 : 0.5;
-        if (S.footprintTimer >= fpInterval) {
-            set('footprintTimer', 0);
-            let fpColor = S.toxicFootprintTimer > 0 ? 'rgba(40,180,40,0.4)' : 'rgba(15,20,25,0.35)';
-            let fpLife = S.toxicFootprintTimer > 0 ? 5 : 15;
-            addDecal(S.player.x + (Math.random() - 0.5) * 4, S.player.y + (Math.random() - 0.5) * 4, 'footprint', 3, fpColor, fpLife);
+        if (p.footprintTimer >= fpInterval) {
+            p.footprintTimer = 0;
+            let fpColor = p.toxicFootprintTimer > 0 ? 'rgba(40,180,40,0.4)' : 'rgba(15,20,25,0.35)';
+            let fpLife = p.toxicFootprintTimer > 0 ? 5 : 15;
+            addDecal(p.x + (Math.random() - 0.5) * 4, p.y + (Math.random() - 0.5) * 4, 'footprint', 3, fpColor, fpLife);
         }
     }
 
     // Sprint afterimage trail
     if (sprinting && spdMul > 1 && (mx !== 0 || my !== 0)) {
-        S.playerTrail.push({ x: S.player.x, y: S.player.y, angle: S.player.angle, life: 0.12, maxLife: 0.12 });
-        if (S.playerTrail.length > 3) S.playerTrail.shift();
+        p.playerTrail.push({ x: p.x, y: p.y, angle: p.angle, life: 0.12, maxLife: 0.12 });
+        if (p.playerTrail.length > 3) p.playerTrail.shift();
     }
-    for (let t of S.playerTrail) { t.life -= dt; }
-    set('playerTrail', S.playerTrail.filter(t => t.life > 0));
+    for (let t of p.playerTrail) { t.life -= dt; }
+    p.playerTrail = p.playerTrail.filter(t => t.life > 0);
 
     // Aim angle
-    let sx = S.player.x - S.camX, sy = S.player.y - S.camY;
-    S.player.angle = Math.atan2(getMouseY() - sy, getMouseX() - sx);
-
-    // Weapon cooldown & recoil
-    if (S.player.weaponCD > 0) S.player.weaponCD -= dt;
-    if (S.player.recoilOffset > 0) S.player.recoilOffset = Math.max(0, S.player.recoilOffset - dt * 60);
-    if (S.player.muzzleFlash > 0) S.player.muzzleFlash = Math.max(0, S.player.muzzleFlash - dt);
-
-    // Shooting
-    let w = weapons[S.player.curWeapon];
-    if (S.mouseDown) {
-        if (w.auto || S.player.weaponCD <= 0) {
-            playerShoot();
+    if (inp.aimMode === 'vector') {
+        // Absolute world angle (gamepad right stick). Keep last angle if centered.
+        if (inp.aimAngleAbs !== null) p.angle = inp.aimAngleAbs;
+    } else {
+        // Cursor (kbm): camera-relative atan2.
+        // Single-player / non-zoomed (liveCount<=1, zoom===1) reproduces the
+        // EXACT current formula INCLUDING the shake omission (byte-identical).
+        let liveCount = 0;
+        for (const o of S.players) if (o.alive && !o.downed) liveCount++;
+        if (liveCount <= 1 || S.zoom === 1) {
+            let sx = p.x - S.camX, sy = p.y - S.camY;
+            p.angle = Math.atan2(inp.aimScreenY - sy, inp.aimScreenX - sx);
+        } else {
+            // Zoomed co-op: mirror the render transform (camera CENTER fixed,
+            // scaled by zoom). Collapses to the formula above at zoom===1.
+            let wx = (inp.aimScreenX - W / 2) / S.zoom + (S.camX + W / 2);
+            let wy = (inp.aimScreenY - H / 2) / S.zoom + (S.camY + H / 2);
+            p.angle = Math.atan2(wy - p.y, wx - p.x);
         }
     }
 
-    // Interact (E key)
-    if (keys['KeyE']) {
+    // Weapon cooldown & recoil
+    if (p.weaponCD > 0) p.weaponCD -= dt;
+    if (p.recoilOffset > 0) p.recoilOffset = Math.max(0, p.recoilOffset - dt * 60);
+    if (p.muzzleFlash > 0) p.muzzleFlash = Math.max(0, p.muzzleFlash - dt);
+
+    // Shooting
+    let w = weapons[p.curWeapon];
+    if (inp.fire && (w.auto || p.weaponCD <= 0)) {
+        playerShoot(p);
+    }
+
+    // Interact: held drives the terminal-hack ramp; rising edge triggers exit/win.
+    if (inp.interact) {
         // Terminal hack
         if (!S.terminalHacked) {
             let sr = S.rooms.find(r => r.type === ROOM_SERVER);
             if (sr) {
-                let dx = S.player.x - (sr.cx * T + T / 2), dy = S.player.y - (sr.cy * T + T / 2);
+                let dx = p.x - (sr.cx * T + T / 2), dy = p.y - (sr.cy * T + T / 2);
                 if (Math.sqrt(dx * dx + dy * dy) < T * 1.5) {
                     set('hackProgress', S.hackProgress + dt);
                     if (S.hackProgress >= 3) {
@@ -226,31 +280,45 @@ function updatePlayer(dt) {
                 }
             }
         }
-        // Exit
-        if (S.exitOpen) {
-            let er = S.rooms.find(r => r.type === 1); // ROOM_EXIT
-            if (er) {
-                let dx = S.player.x - (er.cx * T + T / 2), dy = S.player.y - (er.cy * T + T / 2);
-                if (Math.sqrt(dx * dx + dy * dy) < T * 1.5) {
-                    winLevel();
-                    return;
-                }
-            }
-        }
     } else {
         if (!S.terminalHacked) set('hackProgress', Math.max(0, S.hackProgress - dt * 2));
+    }
+
+    // Exit (rising edge so a held interact from hacking can't auto-win)
+    if (inp.interactEdge && S.exitOpen) {
+        let er = S.rooms.find(r => r.type === ROOM_EXIT);
+        if (er) {
+            let dx = p.x - (er.cx * T + T / 2), dy = p.y - (er.cy * T + T / 2);
+            if (Math.sqrt(dx * dx + dy * dy) < T * 1.5) {
+                winLevel();
+                return;
+            }
+        }
+    }
+
+    // Revive a downed teammate (hold interact within REVIVE_RADIUS). No-op in
+    // single-player (no teammates). Completion/HP-restore is owned by coop.js
+    // (P1-T5); here we only accumulate hold progress on the downed teammate.
+    if (inp.interact) {
+        for (const mate of S.players) {
+            if (mate === p || !mate.downed) continue;
+            let rdx = p.x - mate.x, rdy = p.y - mate.y;
+            if (Math.sqrt(rdx * rdx + rdy * rdy) < REVIVE_RADIUS) {
+                mate.reviveProgress += dt;
+            }
+        }
     }
 
     // Pickup collection
     for (let pk of S.pickups) {
         if (pk.collected) continue;
-        let dx = S.player.x - pk.x, dy = S.player.y - pk.y;
+        let dx = p.x - pk.x, dy = p.y - pk.y;
         if (Math.sqrt(dx * dx + dy * dy) < 20) {
             pk.collected = true;
             SFX.pickup();
             switch (pk.type) {
                 case 'keycard':
-                    S.player.keycards[pk.subtype] = true;
+                    p.keycards[pk.subtype] = true;
                     addKillFeed(pk.subtype.toUpperCase() + ' KEYCARD ACQUIRED');
                     let kcCol = pk.subtype === 'blue' ? '#44f' : pk.subtype === 'red' ? '#f44' : '#fd0';
                     spawnSparks(pk.x, pk.y, 20, kcCol);
@@ -259,20 +327,20 @@ function updatePlayer(dt) {
                     set('chromatic', 0.1);
                     break;
                 case 'health':
-                    S.player.hp = Math.min(S.player.maxHp, S.player.hp + pk.amount);
-                    S.particles.push({ x: S.player.x, y: S.player.y, life: 0.15, maxLife: 0.15, type: 'flash', radius: 20, r: 50, g: 255, b: 50 });
+                    p.hp = Math.min(p.maxHp, p.hp + pk.amount);
+                    S.particles.push({ x: p.x, y: p.y, life: 0.15, maxLife: 0.15, type: 'flash', radius: 20, r: 50, g: 255, b: 50 });
                     break;
                 case 'armor':
-                    S.player.armor = Math.min(S.player.maxArmor, S.player.armor + pk.amount);
-                    S.particles.push({ x: S.player.x, y: S.player.y, life: 0.15, maxLife: 0.15, type: 'flash', radius: 20, r: 80, g: 130, b: 255 });
+                    p.armor = Math.min(p.maxArmor, p.armor + pk.amount);
+                    S.particles.push({ x: p.x, y: p.y, life: 0.15, maxLife: 0.15, type: 'flash', radius: 20, r: 80, g: 130, b: 255 });
                     break;
                 case 'ammo':
-                    S.player.ammo[pk.weaponIdx] = Math.min(weapons[pk.weaponIdx].ammo, S.player.ammo[pk.weaponIdx] + pk.amount);
-                    S.particles.push({ x: S.player.x, y: S.player.y, life: 0.1, maxLife: 0.1, type: 'flash', radius: 12, r: 255, g: 200, b: 50 });
+                    p.ammo[pk.weaponIdx] = Math.min(weapons[pk.weaponIdx].ammo, p.ammo[pk.weaponIdx] + pk.amount);
+                    S.particles.push({ x: p.x, y: p.y, life: 0.1, maxLife: 0.1, type: 'flash', radius: 12, r: 255, g: 200, b: 50 });
                     break;
                 case 'weapon':
-                    S.player.ammo[pk.weaponIdx] = weapons[pk.weaponIdx].ammo;
-                    S.player.curWeapon = pk.weaponIdx;
+                    p.ammo[pk.weaponIdx] = weapons[pk.weaponIdx].ammo;
+                    p.curWeapon = pk.weaponIdx;
                     addKillFeed(weapons[pk.weaponIdx].name + ' ACQUIRED');
                     spawnSparks(pk.x, pk.y, 8, '#ff0');
                     S.particles.push({ x: pk.x, y: pk.y, life: 0.1, maxLife: 0.1, type: 'flash', radius: 15, r: 255, g: 255, b: 100 });
@@ -295,13 +363,13 @@ function updatePlayer(dt) {
     // Airdrop collection
     for (let ad of S.airdrops) {
         if (ad.collected || !ad.landed) continue;
-        let dx = S.player.x - ad.x, dy = S.player.y - ad.y;
+        let dx = p.x - ad.x, dy = p.y - ad.y;
         if (Math.sqrt(dx * dx + dy * dy) < 24) {
             ad.collected = true;
-            S.player.hp = Math.min(S.player.maxHp, S.player.hp + 30);
-            S.player.armor = Math.min(S.player.maxArmor, S.player.armor + 20);
+            p.hp = Math.min(p.maxHp, p.hp + 30);
+            p.armor = Math.min(p.maxArmor, p.armor + 20);
             let wIdx = 1 + Math.floor(Math.random() * 5);
-            S.player.ammo[wIdx] = Math.min(weapons[wIdx].ammo, S.player.ammo[wIdx] + Math.floor(weapons[wIdx].ammo * 0.25));
+            p.ammo[wIdx] = Math.min(weapons[wIdx].ammo, p.ammo[wIdx] + Math.floor(weapons[wIdx].ammo * 0.25));
             let puTypes = ['speed', 'damage', 'shield'];
             let puType = puTypes[Math.floor(Math.random() * 3)];
             S.pickups.push({ x: ad.x, y: ad.y, type: 'powerup', subtype: puType, collected: false });
@@ -313,41 +381,41 @@ function updatePlayer(dt) {
     }
 
     // Invulnerability
-    if (S.player.invuln > 0) S.player.invuln -= dt;
+    if (p.invuln > 0) p.invuln -= dt;
 
     // Toxic pool damage to player
     let inToxic = false;
     for (let tp of S.toxicPools) {
-        let tdx = S.player.x - tp.x, tdy = S.player.y - tp.y;
+        let tdx = p.x - tp.x, tdy = p.y - tp.y;
         if (Math.sqrt(tdx * tdx + tdy * tdy) < tp.radius) {
             inToxic = true;
-            set('toxicDmgAccum', S.toxicDmgAccum + 5 * dt);
-            if (S.toxicDmgAccum >= 1) {
-                let wholeDmg = Math.floor(S.toxicDmgAccum);
-                set('toxicDmgAccum', S.toxicDmgAccum - wholeDmg);
-                damagePlayer(wholeDmg, tp.x, tp.y);
+            p.toxicDmgAccum += 5 * dt;
+            if (p.toxicDmgAccum >= 1) {
+                let wholeDmg = Math.floor(p.toxicDmgAccum);
+                p.toxicDmgAccum -= wholeDmg;
+                damagePlayer(p, wholeDmg, tp.x, tp.y);
             }
             if (Math.random() < 0.3) {
-                let p = particlePool.get();
-                p.x = S.player.x + (Math.random() - 0.5) * 8;
-                p.y = S.player.y + (Math.random() - 0.5) * 8;
-                p.vx = (Math.random() - 0.5) * 15; p.vy = -20 - Math.random() * 20;
-                p.life = 0.4 + Math.random() * 0.3; p.maxLife = p.life;
-                p.r = 50; p.g = 255; p.b = 50; p.size = 1.5; p.grav = false; p.type = 'spark';
+                let pp = particlePool.get();
+                pp.x = p.x + (Math.random() - 0.5) * 8;
+                pp.y = p.y + (Math.random() - 0.5) * 8;
+                pp.vx = (Math.random() - 0.5) * 15; pp.vy = -20 - Math.random() * 20;
+                pp.life = 0.4 + Math.random() * 0.3; pp.maxLife = pp.life;
+                pp.r = 50; pp.g = 255; pp.b = 50; pp.size = 1.5; pp.grav = false; pp.type = 'spark';
             }
         }
     }
-    if (!inToxic) set('toxicDmgAccum', 0);
+    if (!inToxic) p.toxicDmgAccum = 0;
 
     // Toxic footprint timer
     if (inToxic) {
-        set('toxicFootprintTimer', 5);
-    } else if (S.toxicFootprintTimer > 0) {
-        set('toxicFootprintTimer', Math.max(0, S.toxicFootprintTimer - dt));
+        p.toxicFootprintTimer = 5;
+    } else if (p.toxicFootprintTimer > 0) {
+        p.toxicFootprintTimer = Math.max(0, p.toxicFootprintTimer - dt);
     }
 
     // Room entry notification
-    let ptx = Math.floor(S.player.x / T), pty = Math.floor(S.player.y / T);
+    let ptx = Math.floor(p.x / T), pty = Math.floor(p.y / T);
     let curRoom = S.rooms.find(r => ptx >= r.x && ptx < r.x + r.w && pty >= r.y && pty < r.y + r.h);
     if (curRoom && curRoom !== S.lastRoom) {
         set('lastRoom', curRoom);
@@ -378,13 +446,13 @@ function updatePlayer(dt) {
 
     // Footstep dust
     if ((mx !== 0 || my !== 0) && Math.random() < (sprinting ? 0.3 : 0.1)) {
-        let p = particlePool.get();
-        p.x = S.player.x + (Math.random() - 0.5) * 6;
-        p.y = S.player.y + (Math.random() - 0.5) * 6;
-        p.vx = (Math.random() - 0.5) * 15; p.vy = (Math.random() - 0.5) * 15;
-        p.life = 0.3 + Math.random() * 0.2; p.maxLife = p.life;
-        p.r = 120; p.g = 115; p.b = 100;
-        p.size = 1 + Math.random(); p.grav = false; p.type = 'spark';
+        let pp = particlePool.get();
+        pp.x = p.x + (Math.random() - 0.5) * 6;
+        pp.y = p.y + (Math.random() - 0.5) * 6;
+        pp.vx = (Math.random() - 0.5) * 15; pp.vy = (Math.random() - 0.5) * 15;
+        pp.life = 0.3 + Math.random() * 0.2; pp.maxLife = pp.life;
+        pp.r = 120; pp.g = 115; pp.b = 100;
+        pp.size = 1 + Math.random(); pp.grav = false; pp.type = 'spark';
     }
 
     // Explored map reveal
@@ -412,14 +480,21 @@ function update(dt) {
     if (S.roomFlashTimer > 0) set('roomFlashTimer', S.roomFlashTimer - dt);
     if (S.bossIntroTimer > 0) set('bossIntroTimer', S.bossIntroTimer - dt);
 
-    // Player
-    updatePlayer(dt);
+    // Players
+    for (const p of S.players) updatePlayer(p, dt);
+
+    // Co-op: advance bleed-out timers, complete held revives, gate game-over.
+    // No-op in single-player (no downed players are ever produced).
+    reviveTick(dt);
 
     // Enemies
     updateEnemies(dt);
 
     // Projectiles
     updateProjectiles(dt);
+
+    // Barrels (chain-reaction tick)
+    updateBarrels(dt);
 
     // World systems (countdown, airdrops, powerups, alarm, collapse, flicker)
     updateWorldSystems(dt);

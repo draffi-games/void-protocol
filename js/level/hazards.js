@@ -73,9 +73,14 @@ export function explodeBarrel(b) {
     let dx = e.x - b.x, dy = e.y - b.y, d = Math.sqrt(dx * dx + dy * dy);
     if (d < radius) { _damageEnemy(e, dmg * (1 - d / radius)) }
   }
-  // Damage player
-  let pdx = S.player.x - b.x, pdy = S.player.y - b.y, pd = Math.sqrt(pdx * pdx + pdy * pdy);
-  if (pd < radius && S.player.alive) _damagePlayer(Math.round(dmg * (1 - pd / radius) * 0.6), b.x, b.y);
+  // Damage players — AoE hits EACH standing player inside the blast radius
+  // (per-player falloff). Single-player: one entry, identical to the old
+  // single-player blast check (same formula, same source coords).
+  for (let p of S.players) {
+    if (!p.alive || p.downed) continue;
+    let pdx = p.x - b.x, pdy = p.y - b.y, pd = Math.sqrt(pdx * pdx + pdy * pdy);
+    if (pd < radius) _damagePlayer(p, Math.round(dmg * (1 - pd / radius) * 0.6), b.x, b.y);
+  }
   // Chain reaction
   for (let ob of S.barrels) {
     if (!ob.alive || ob === b) continue;
@@ -83,6 +88,19 @@ export function explodeBarrel(b) {
     if (Math.sqrt(dx * dx + dy * dy) < radius * 1.2) { ob.chainDelay = 0.1 + Math.random() * 0.15; }
   }
   _addKillFeed('BARREL EXPLODED');
+}
+
+// Barrel chain-reaction tick: decrement chainDelay on flagged barrels and
+// detonate when it hits 0. explodeBarrel guards `!b.alive` (re-entrancy safe)
+// and only SETS chainDelay on others (never splices S.barrels), so iterating
+// S.barrels directly is safe — newly-flagged barrels just tick next frame.
+export function updateBarrels(dt) {
+  for (let b of S.barrels) {
+    if (b.alive && b.chainDelay > 0) {
+      b.chainDelay -= dt;
+      if (b.chainDelay <= 0) explodeBarrel(b);
+    }
+  }
 }
 
 // ========== TOXIC POOLS ==========

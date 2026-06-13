@@ -4,7 +4,7 @@ import {
     T, TILE_WALL, TILE_VOID, EN_COMMANDER
 } from '../core/constants.js';
 import {
-    player, enemies, particles, barrels,
+    enemies, particles, barrels,
     stats, shakeMag, powerUp,
     set
 } from '../core/state.js';
@@ -18,46 +18,46 @@ import { damageEnemy, spawnSparks, addDecal, addDynamicLight, addKillFeed } from
 let _explodeBarrel = null;
 export function _setWeaponsExplodeBarrel(fn) { _explodeBarrel = fn; }
 
-export function playerShoot() {
-    let w = weapons[player.curWeapon];
-    if (player.weaponCD > 0) return;
-    if (w.ammo !== Infinity && player.ammo[player.curWeapon] <= 0) {
+export function playerShoot(p) {
+    let w = weapons[p.curWeapon];
+    if (p.weaponCD > 0) return;
+    if (w.ammo !== Infinity && p.ammo[p.curWeapon] <= 0) {
         // Auto-switch to pistol when trying to fire empty weapon
-        if (player.curWeapon !== 0) { player.curWeapon = 0; addKillFeed('NO AMMO - PISTOL'); }
+        if (p.curWeapon !== 0) { p.curWeapon = 0; addKillFeed('NO AMMO - PISTOL'); }
         return;
     }
 
-    player.weaponCD = w.rate;
+    p.weaponCD = w.rate;
     stats.shotsFired += w.pellets;
     if (w.ammo !== Infinity) {
-        player.ammo[player.curWeapon]--;
+        p.ammo[p.curWeapon]--;
     }
 
-    let angle = player.angle;
+    let angle = p.angle;
 
     if (w.type === 'rail') {
-        fireRail(player.x, player.y, angle, w);
+        fireRail(p.x, p.y, angle, w);
         set('shakeMag', Math.max(shakeMag, 4));
-        player.recoilOffset = 8; // heavy railgun recoil
-        player.muzzleFlash = 0.07; // longer flash for railgun
+        p.recoilOffset = 8; // heavy railgun recoil
+        p.muzzleFlash = 0.07; // longer flash for railgun
         // Railgun is very loud - alert enemies in huge radius
         for (let e of enemies) {
             if (!e.alive || e.alert) continue;
-            let ndx = e.x - player.x, ndy = e.y - player.y;
+            let ndx = e.x - p.x, ndy = e.y - p.y;
             if (Math.sqrt(ndx * ndx + ndy * ndy) < 500) { e.alert = true; e.alertTimer = 8 + Math.random() * 3; }
         }
         // Railgun muzzle light - bright white flash
-        let rmfx = player.x + Math.cos(angle) * (player.size + 8);
-        let rmfy = player.y + Math.sin(angle) * (player.size + 8);
+        let rmfx = p.x + Math.cos(angle) * (p.size + 8);
+        let rmfy = p.y + Math.sin(angle) * (p.size + 8);
         addDynamicLight(rmfx, rmfy, 180, 255, 255, 255, 0.15);
         return;
     }
 
-    for (let p = 0; p < w.pellets; p++) {
+    for (let pel = 0; pel < w.pellets; pel++) {
         let a = angle + (Math.random() - 0.5) * w.spread * 2;
         let proj = projPool.get();
-        proj.x = player.x + Math.cos(a) * 15;
-        proj.y = player.y + Math.sin(a) * 15;
+        proj.x = p.x + Math.cos(a) * 15;
+        proj.y = p.y + Math.sin(a) * 15;
         proj.vx = Math.cos(a) * w.projSpd;
         proj.vy = Math.sin(a) * w.projSpd;
         proj.life = w.projLife;
@@ -72,28 +72,28 @@ export function playerShoot() {
     }
 
     // Muzzle flash
-    let mfx = player.x + Math.cos(player.angle) * (player.size + 8);
-    let mfy = player.y + Math.sin(player.angle) * (player.size + 8);
+    let mfx = p.x + Math.cos(p.angle) * (p.size + 8);
+    let mfy = p.y + Math.sin(p.angle) * (p.size + 8);
     particles.push({ x: mfx, y: mfy, life: 0.06, maxLife: 0.06, type: 'flash', radius: w.pellets > 1 ? 20 : 12, r: 255, g: 240, b: 180 });
     spawnSparks(mfx, mfy, w.pellets > 1 ? 4 : 2, w.color);
     // Muzzle dynamic light (weapon-colored)
-    let mlc = weaponLightColors[player.curWeapon] || weaponLightColors[0];
+    let mlc = weaponLightColors[p.curWeapon] || weaponLightColors[0];
     let muzzleRad = w.pellets > 1 ? 120 : w.type === 'flame' ? 80 : w.type === 'plasma' ? 100 : 90;
     let muzzleLife = w.type === 'flame' ? 0.06 : w.pellets > 1 ? 0.12 : 0.08;
     addDynamicLight(mfx, mfy, muzzleRad, mlc.r, mlc.g, mlc.b, muzzleLife);
-    player.muzzleFlash = 0.05; // starburst timer for player render
+    p.muzzleFlash = 0.05; // starburst timer for player render
 
     // Weapon recoil bob
-    player.recoilOffset = w.pellets > 1 ? 6 : w.type === 'plasma' ? 4 : 3;
+    p.recoilOffset = w.pellets > 1 ? 6 : w.type === 'plasma' ? 4 : 3;
 
     // Shell casings for bullet-type weapons
     if (w.type === 'bullet') {
         let casingCount = w.pellets > 1 ? 2 : 1;
-        let perpAngle = player.angle + Math.PI / 2;
+        let perpAngle = p.angle + Math.PI / 2;
         for (let i = 0; i < casingCount; i++) {
             let sc = particlePool.get();
-            sc.x = player.x + Math.cos(player.angle) * (player.size + 2);
-            sc.y = player.y + Math.sin(player.angle) * (player.size + 2);
+            sc.x = p.x + Math.cos(p.angle) * (p.size + 2);
+            sc.y = p.y + Math.sin(p.angle) * (p.size + 2);
             let ejectSpd = 40 + Math.random() * 60;
             sc.vx = Math.cos(perpAngle) * ejectSpd + (Math.random() - 0.5) * 20;
             sc.vy = Math.sin(perpAngle) * ejectSpd + (Math.random() - 0.5) * 20;
@@ -115,7 +115,7 @@ export function playerShoot() {
     let noiseR = w.type === 'flame' ? 80 : w.pellets > 1 ? 350 : w.type === 'rail' ? 500 : w.type === 'plasma' ? 250 : 200;
     for (let e of enemies) {
         if (!e.alive || e.alert) continue;
-        let ndx = e.x - player.x, ndy = e.y - player.y;
+        let ndx = e.x - p.x, ndy = e.y - p.y;
         if (Math.sqrt(ndx * ndx + ndy * ndy) < noiseR) {
             e.alert = true;
             e.alertTimer = 6 + Math.random() * 3;
@@ -158,8 +158,8 @@ export function fireRail(ox, oy, angle, w) {
     particles.push({ x: ox, y: oy, vx: dx, vy: dy, life: 0.2, maxLife: 0.2, type: 'rail', range: w.range, color: '#fff' });
 }
 
-export function enemyShoot(e) {
-    let angle = Math.atan2(player.y - e.y, player.x - e.x);
+export function enemyShoot(e, target) {
+    let angle = Math.atan2(target.y - e.y, target.x - e.x);
     let proj = projPool.get();
     let spread = (Math.random() - 0.5) * 0.1;
     let muzzleX = e.x + Math.cos(angle) * e.size;

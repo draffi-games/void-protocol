@@ -1,9 +1,35 @@
 // VOID PROTOCOL — Screen Post-Processing Effects
 
-import { player, gameTime, dmgFlash, killFlash, chromatic, countdownActive,
-         lastHitAngle, lastHitTimer, alarmActive, alarmTimer,
+import { players, gameTime, dmgFlash, killFlash, chromatic, countdownActive,
+         alarmActive, alarmTimer,
          collapseTriggered, collapseWalls, collapseTimer, flickering } from '../core/state.js';
 import { gc, W, H } from '../core/canvas.js';
+
+// Lowest hp among alive players — drives the low-hp vignette + static noise.
+// Single-player (one alive player) → that player's hp, byte-identical to today.
+function minAliveHp() {
+    let m = Infinity;
+    for (const p of players) { if (p.alive && p.hp < m) m = p.hp; }
+    return m;
+}
+
+// Whether any player is alive — gates the low-hp warning effects.
+// Single-player → player.alive, byte-identical.
+function anyPlayerAlive() {
+    for (const p of players) { if (p.alive) return true; }
+    return false;
+}
+
+// The damaged player whose directional hit indicator should show: the alive
+// player with the largest remaining lastHitTimer (combat.js now writes these
+// per-player). Single-player → player. null when nobody has an active timer.
+function lastHitPlayer() {
+    let best = null, bestT = 0;
+    for (const p of players) {
+        if (p.alive && p.lastHitTimer > bestT) { bestT = p.lastHitTimer; best = p; }
+    }
+    return best;
+}
 
 export function renderScreenEffects(ctx) {
   // Scanlines (subtle)
@@ -102,9 +128,11 @@ export function renderScreenEffects(ctx) {
   }
 
   // Low HP warning - heartbeat pulsing red vignette with screen edge pulse
-  if (player.alive && player.hp <= 25) {
-    let intensity = (1 - player.hp / 25) * 0.5;
-    let beatFreq = player.hp < 10 ? 14 : player.hp < 15 ? 10 : 8;
+  // Driven by the LOWEST hp among alive players (single-player → that player).
+  let lowHp = minAliveHp();
+  if (anyPlayerAlive() && lowHp <= 25) {
+    let intensity = (1 - lowHp / 25) * 0.5;
+    let beatFreq = lowHp < 10 ? 14 : lowHp < 15 ? 10 : 8;
     // Heartbeat: sharp peak then decay (double-bump like a real heartbeat)
     let t = (gameTime * beatFreq) % (Math.PI * 2);
     let beat = Math.pow(Math.max(0, Math.sin(t)), 3) + Math.pow(Math.max(0, Math.sin(t + 0.8)), 5) * 0.4;
@@ -127,10 +155,13 @@ export function renderScreenEffects(ctx) {
     }
   }
 
-  // Damage direction indicator
-  if (lastHitTimer > 0) {
-    let dirAlpha = Math.min(1, lastHitTimer / 0.4) * 0.6;
-    let hAngle = lastHitAngle;
+  // Damage direction indicator — reads the damaged player's PER-PLAYER
+  // lastHitAngle/lastHitTimer (combat.js no longer writes the state globals).
+  // Single-player → P1's fields, byte-identical to today.
+  let hitP = lastHitPlayer();
+  if (hitP && hitP.lastHitTimer > 0) {
+    let dirAlpha = Math.min(1, hitP.lastHitTimer / 0.4) * 0.6;
+    let hAngle = hitP.lastHitAngle;
     // Draw red arc on screen edge pointing to damage source
     ctx.save();
     ctx.translate(W / 2, H / 2);
@@ -164,12 +195,13 @@ export function renderScreenEffects(ctx) {
     ctx.fillRect(0, H - 30, W, 30);
   }
 
-  // Static Noise - faint noise during countdown or very low HP
-  let showStatic = countdownActive || (player.alive && player.hp <= 15);
+  // Static Noise - faint noise during countdown or very low HP (lowest alive hp)
+  let lowStatic = anyPlayerAlive() && lowHp <= 15;
+  let showStatic = countdownActive || lowStatic;
   if (showStatic) {
     let staticIntensity = 0;
     if (countdownActive) staticIntensity = Math.max(staticIntensity, 0.04);
-    if (player.alive && player.hp <= 15) staticIntensity = Math.max(staticIntensity, 0.03 * (1 - player.hp / 15));
+    if (lowStatic) staticIntensity = Math.max(staticIntensity, 0.03 * (1 - lowHp / 15));
     ctx.save();
     ctx.globalAlpha = staticIntensity;
     // Sparse random noise dots

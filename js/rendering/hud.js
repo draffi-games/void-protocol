@@ -6,7 +6,7 @@ import { state, player, enemies, rooms, map, mapW, mapH, explored, pickups, barr
          toxicPools, airdrops, gameTime, camX, camY, shakeX, shakeY,
          level, countdownActive, countdownTime, terminalHacked, exitOpen,
          hackProgress, powerUp, totalKills, killStreak, killStreakTimer,
-         hudSegFlicker, hudArmorShimmer, hudKillStreakLabel, hudKillStreakLabelTimer,
+         hudKillStreakLabel, hudKillStreakLabelTimer,
          streakAnnounceTimer, streakAnnounceText, streakAnnounceColor,
          alarmActive, alarmTimer, collapseTriggered, collapseWalls, collapseTimer,
          flickering, roomAlertTimer, roomAlert, roomFlashTimer, roomFlashImportant,
@@ -55,11 +55,6 @@ export function renderHUD(ctx) {
       ctx.fillRect(sx, barY, segW * fillFrac, barH);
       ctx.fillStyle = 'rgba(255,255,255,0.1)';
       ctx.fillRect(sx, barY, segW * fillFrac, barH / 3);
-    }
-    if (hudSegFlicker[i] && hudSegFlicker[i] > 0) {
-      let fI = hudSegFlicker[i] * 2;
-      ctx.fillStyle = `rgba(255,80,40,${fI * 0.7 * (0.5 + Math.random() * 0.5)})`;
-      ctx.fillRect(sx, barY, segW, barH);
     }
     ctx.strokeStyle = 'rgba(255,80,60,0.25)';
     ctx.lineWidth = 0.5;
@@ -114,7 +109,8 @@ export function renderHUD(ctx) {
         ctx.closePath(); ctx.stroke();
       }
     }
-    let shimmerX = barX + hudArmorShimmer * barW * 1.4 - barW * 0.2;
+    let phase = (gameTime * 0.5) % 1;
+    let shimmerX = barX + phase * barW * 1.4 - barW * 0.2;
     let shimGrad = ctx.createLinearGradient(shimmerX - 20, 0, shimmerX + 20, 0);
     shimGrad.addColorStop(0, 'rgba(150,200,255,0)');
     shimGrad.addColorStop(0.5, 'rgba(150,200,255,0.15)');

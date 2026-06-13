@@ -6,7 +6,7 @@ import {
     ROOM_START, ROOM_EXIT, ROOM_PATROL, ROOM_SERVER, ROOM_ARMORY, ROOM_STORAGE, ROOM_BOSS
 } from '../core/constants.js';
 import {
-    player, enemies, rooms, particles, toxicPools,
+    players, enemies, rooms, particles, toxicPools,
     airdrops, atmParticles, collapseWalls, powerUp,
     map, mapW, mapH,
     gameTime, difficulty, level,
@@ -20,6 +20,7 @@ import { hashR, particlePool } from '../core/utils.js';
 import { isFloorTile, isWalkable } from '../level/generator.js';
 import { tileAt, enemyBlocked, unstickEnemy, lineOfSight } from '../systems/collision.js';
 import { damagePlayer, killEnemy, spawnSparks, addDecal, addKillFeed } from '../systems/combat.js';
+import { killPlayer, nearestLivePlayer } from '../core/coop.js';
 import { enemyShoot } from '../systems/weapons.js';
 
 // Forward declaration: gameOver is imported lazily (lives in ui/game-flow or main)
@@ -30,57 +31,6 @@ export function _setEnemiesGameOver(fn) { _gameOver = fn; }
 
 export function isInRoom(x, y, room) {
     return x >= room.x && x < room.x + room.w && y >= room.y && y < room.y + room.h;
-}
-
-// ========== ENEMY PLACEMENT ==========
-
-export function placeEnemies(lvl) {
-    let newEnemies = [];
-    let diff = DIFF[difficulty];
-    for (let room of rooms) {
-        if (room.type === ROOM_START) continue;
-        let count = 0;
-        let types = [];
-        switch (room.type) {
-            case ROOM_PATROL:
-                count = 2 + Math.floor(Math.random() * 3) + lvl + difficulty;
-                types = [EN_SCOUT, EN_SCOUT, EN_SENTINEL];
-                if (lvl >= 2) types.push(EN_HEAVY);
-                if (difficulty >= 2) types.push(EN_SENTINEL);
-                break;
-            case ROOM_SERVER:
-                count = 3 + lvl;
-                types = [EN_SENTINEL, EN_SENTINEL, EN_SCOUT];
-                break;
-            case ROOM_ARMORY:
-                count = 2 + lvl;
-                types = [EN_SCOUT, EN_HEAVY];
-                break;
-            case ROOM_STORAGE:
-                count = 1 + lvl;
-                types = [EN_SCOUT, EN_SENTINEL];
-                break;
-            case ROOM_BOSS:
-                count = 2 + lvl;
-                types = [EN_SCOUT, EN_SENTINEL];
-                // Commander
-                newEnemies.push(createEnemy(room.cx * T + T / 2, room.cy * T + T / 2, EN_COMMANDER, diff, room));
-                break;
-            case ROOM_EXIT:
-                count = 1;
-                types = [EN_SCOUT];
-                break;
-        }
-        for (let i = 0; i < count; i++) {
-            let ex = room.x + 1 + Math.floor(Math.random() * (room.w - 2));
-            let ey = room.y + 1 + Math.floor(Math.random() * (room.h - 2));
-            if (isFloorTile(map[ey * mapW + ex])) {
-                let type = types[Math.floor(Math.random() * types.length)];
-                newEnemies.push(createEnemy(ex * T + T / 2, ey * T + T / 2, type, diff, room));
-            }
-        }
-    }
-    set('enemies', newEnemies);
 }
 
 // ========== ENEMY CREATION ==========
@@ -164,17 +114,27 @@ export function spawnCountdownEnemies() {
 // ========== ENEMY AI (called from update loop) ==========
 
 export function updateEnemies(dt) {
+    // Scout spawns deployed by Commanders are buffered here and appended to
+    // `enemies` AFTER the for..of, so we never mutate the array mid-iteration.
+    let pendingSpawns = [];
     for (let e of enemies) {
         if (!e.alive) continue;
         e.hitFlash = Math.max(0, e.hitFlash - dt);
         if (e.dodgeCD > 0) e.dodgeCD -= dt;
         e.walkCycle += dt * 6;
 
-        let dx = player.x - e.x, dy = player.y - e.y;
-        let dist = Math.sqrt(dx * dx + dy * dy);
+        // Resolve the target once per enemy per frame: the nearest standing
+        // (alive && !downed) player. null when nobody is standing → the enemy
+        // falls through to the patrol branch (null-guarded so target.x is never
+        // read). Single-player: the one player IS always the target while alive.
+        const target = nearestLivePlayer(e.x, e.y);
+        e.target = target;
+
+        let dx = target ? target.x - e.x : 0, dy = target ? target.y - e.y : 0;
+        let dist = target ? Math.sqrt(dx * dx + dy * dy) : Infinity;
 
         // Alert check
-        if (!e.alert && dist < 250 && lineOfSight(e.x, e.y, player.x, player.y)) {
+        if (target && !e.alert && dist < 250 && lineOfSight(e.x, e.y, target.x, target.y)) {
             e.alert = true;
             e.alertTimer = 10;
         }
@@ -184,7 +144,7 @@ export function updateEnemies(dt) {
         // Countdown makes all enemies alert
         if (countdownActive) e.alert = true;
 
-        if (e.alert && player.alive) {
+        if (e.alert && target) {
             // Move toward player
             let targetAngle = Math.atan2(dy, dx);
             e.angle = targetAngle;
@@ -209,13 +169,13 @@ export function updateEnemies(dt) {
                     p2.r = 255; p2.g = 136; p2.b = 0; p2.size = 1.5; p2.grav = false; p2.type = 'spark';
                 }
                 // Hit player during charge
-                if (dist < e.size + player.size + 8) {
-                    damagePlayer(Math.round(e.dmg * 1.5), e.x, e.y);
+                if (dist < e.size + target.size + 8) {
+                    damagePlayer(target, Math.round(e.dmg * 1.5), e.x, e.y);
                     e.charging = false; e.chargeCD = 5 + Math.random() * 3;
                     e.attackCD = e.react * 2;
                     particles.push({ x: e.x, y: e.y, life: 0.3, maxLife: 0.3, type: 'shockwave', radius: 0, maxRadius: 60, r: 255, g: 136, b: 0 });
                     set('shakeMag', Math.max(shakeMag, 7));
-                    spawnSparks(player.x, player.y, 10, '#f80');
+                    spawnSparks(target.x, target.y, 10, '#f80');
                     addKillFeed('HEAVY CHARGE IMPACT');
                 }
                 // Wall crash detection: if charge movement is fully blocked, Heavy crashes
@@ -285,26 +245,26 @@ export function updateEnemies(dt) {
             // Attack
             e.attackCD = Math.max(0, e.attackCD - dt);
             // Heavy charge cooldown ticks independently
-            if (e.type === EN_HEAVY && !e.charging && e.chargeCD !== undefined) e.chargeCD = Math.max(0, e.chargeCD - dt);
+            if (e.type === EN_HEAVY && !e.charging) e.chargeCD = Math.max(0, e.chargeCD - dt);
             // Sentinel laser windup
             if (e.type === EN_SENTINEL && e.windupTimer > 0) {
                 e.windupTimer -= dt;
-                e.windupTarget = { x: player.x, y: player.y };
+                e.windupTarget = { x: target.x, y: target.y };
                 if (e.windupTimer <= 0) {
-                    enemyShoot(e);
+                    enemyShoot(e, target);
                     e.attackCD = e.react;
                     e.windupTarget = null;
                 }
             } else if (e.attackCD <= 0) {
-                if (e.type === EN_SENTINEL && dist < e.range && lineOfSight(e.x, e.y, player.x, player.y)) {
+                if (e.type === EN_SENTINEL && dist < e.range && lineOfSight(e.x, e.y, target.x, target.y)) {
                     // Start windup instead of instant fire
                     e.windupTimer = 0.35;
-                    e.windupTarget = { x: player.x, y: player.y };
-                } else if (e.ranged && e.type !== EN_SENTINEL && dist < e.range && lineOfSight(e.x, e.y, player.x, player.y)) {
-                    enemyShoot(e);
+                    e.windupTarget = { x: target.x, y: target.y };
+                } else if (e.ranged && e.type !== EN_SENTINEL && dist < e.range && lineOfSight(e.x, e.y, target.x, target.y)) {
+                    enemyShoot(e, target);
                     e.attackCD = e.react;
-                } else if (!e.ranged && dist < e.size + player.size + 5) {
-                    damagePlayer(e.dmg, e.x, e.y);
+                } else if (!e.ranged && dist < e.size + target.size + 5) {
+                    damagePlayer(target, e.dmg, e.x, e.y);
                     e.attackCD = e.react;
                     // Heavy ground-slam effect
                     if (e.type === EN_HEAVY) {
@@ -315,8 +275,8 @@ export function updateEnemies(dt) {
                     }
                 }
                 // Heavy charge initiation (dist 80-300, LOS, not already charging)
-                if (e.type === EN_HEAVY && !e.charging && e.chargeCD !== undefined && !e.chargeWindup) {
-                    if (e.chargeCD <= 0 && dist > 80 && dist < 300 && lineOfSight(e.x, e.y, player.x, player.y)) {
+                if (e.type === EN_HEAVY && !e.charging && !e.chargeWindup) {
+                    if (e.chargeCD <= 0 && dist > 80 && dist < 300 && lineOfSight(e.x, e.y, target.x, target.y)) {
                         // Start charge windup (telegraph before charging)
                         e.chargeWindup = 0.4;
                         e.chargeAngle = targetAngle;
@@ -326,7 +286,7 @@ export function updateEnemies(dt) {
                 // Charge windup countdown
                 if (e.type === EN_HEAVY && e.chargeWindup > 0) {
                     e.chargeWindup -= dt;
-                    e.chargeAngle = Math.atan2(player.y - e.y, player.x - e.x); // Track player during windup
+                    e.chargeAngle = Math.atan2(target.y - e.y, target.x - e.x); // Track player during windup
                     if (e.chargeWindup <= 0) {
                         e.chargeWindup = 0;
                         e.charging = true;
@@ -351,7 +311,9 @@ export function updateEnemies(dt) {
                         let scout = createEnemy(sx, sy, EN_SCOUT, DIFF[difficulty], e.room);
                         scout.alert = true;
                         scout.alertTimer = 10;
-                        enemies.push(scout);
+                        // Buffer the spawn; appended after the for..of so we don't
+                        // mutate `enemies` while iterating it.
+                        pendingSpawns.push(scout);
                         e.spawnCount++;
                         // Spawn effect
                         spawnSparks(sx, sy, 8, '#a4f');
@@ -364,8 +326,8 @@ export function updateEnemies(dt) {
                 if (e.teleportCD <= 0 && dist > 100 && dist < 400 && !e.tpWarning) {
                     // Phase 1: Calculate target and start warning
                     let tpDist = 80 + Math.random() * 40;
-                    let tpX = player.x - Math.cos(player.angle) * tpDist;
-                    let tpY = player.y - Math.sin(player.angle) * tpDist;
+                    let tpX = target.x - Math.cos(target.angle) * tpDist;
+                    let tpY = target.y - Math.sin(target.angle) * tpDist;
                     if (isWalkable(tileAt(tpX, tpY)) && tpX > T && tpX < (mapW - 1) * T && tpY > T && tpY < (mapH - 1) * T) {
                         e.tpWarning = 0.4; // 0.4s telegraph
                         e.tpTarget = { x: tpX, y: tpY };
@@ -431,6 +393,8 @@ export function updateEnemies(dt) {
         // Emergency unstick check
         unstickEnemy(e);
     }
+    // Append Commander-deployed scouts now that iteration is done.
+    for (let s of pendingSpawns) enemies.push(s);
 }
 
 // ========== WORLD SYSTEMS (non-enemy update logic) ==========
@@ -441,10 +405,12 @@ export function updateWorldSystems(dt) {
         set('countdownTime', countdownTime - dt);
         if (countdownTime <= 0) {
             set('countdownTime', 0);
-            if (player.alive) {
-                player.hp = 0;
-                player.alive = false;
-                if (_gameOver) _gameOver();
+            // Facility-wide detonation: take every standing player to zero via
+            // killPlayer (downed/revive + all-down game-over model in coop.js).
+            // Single-player: killPlayer(player) goes straight to alive=false +
+            // gameOver, byte-identical to the old inline lose flow.
+            for (let pl of players) {
+                if (pl.alive && !pl.downed) killPlayer(pl);
             }
         }
     }
@@ -482,7 +448,14 @@ export function updateWorldSystems(dt) {
     // Power-up timer + shield regen effect
     if (powerUp.timer > 0) {
         powerUp.timer -= dt;
-        if (powerUp.type === 'shield') player.armor = Math.min(player.maxArmor, player.armor + 15 * dt);
+        // Shared power-up: regen armor on every standing player. Single-player:
+        // one entry, identical to the old single-player armor regen.
+        if (powerUp.type === 'shield') {
+            for (let pl of players) {
+                if (!pl.alive || pl.downed) continue;
+                pl.armor = Math.min(pl.maxArmor, pl.armor + 15 * dt);
+            }
+        }
         if (powerUp.timer <= 0) {
             powerUp.type = null;
             addKillFeed('POWER-UP EXPIRED');

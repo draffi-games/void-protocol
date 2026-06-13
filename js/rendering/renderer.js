@@ -2,7 +2,7 @@
 // Delegates to sub-renderers in correct draw order.
 
 import { T, ST_MENU, ST_PLAY, ST_PAUSE } from '../core/constants.js';
-import { state, camX, camY, shakeX, shakeY, mapW, mapH } from '../core/state.js';
+import { state, camX, camY, shakeX, shakeY, mapW, mapH, zoom, players } from '../core/state.js';
 import { ctx, W, H } from '../core/canvas.js';
 import { renderFloorTiles, renderWallTiles, renderWallDepth } from './tiles.js';
 import { renderCorpses, renderDecals, renderPickups, renderBarrels, renderAirdrops,
@@ -26,13 +26,20 @@ export function render() {
   if (state !== ST_PLAY && state !== ST_PAUSE) return;
 
   ctx.save();
-  ctx.translate(-camX + shakeX, -camY + shakeY);
+  // Camera transform: keep the camera CENTER fixed while scaling by zoom, then
+  // apply shake. At zoom===1 this collapses to `translate(-camX + shakeX, ...)`
+  // (byte-identical single-player). center = (camX + W/2, camY + H/2) maps to
+  // (W/2 + shakeX, H/2 + shakeY): tx = W/2 + shakeX - (camX + W/2) * zoom.
+  ctx.translate(W / 2 + shakeX - (camX + W / 2) * zoom, H / 2 + shakeY - (camY + H / 2) * zoom);
+  ctx.scale(zoom, zoom);
 
-  // Viewport bounds (tile coordinates)
+  // Viewport bounds (tile coordinates). The visible world span grows as zoom
+  // shrinks, so divide the screen extent by zoom before tiling.
+  let vw = W / zoom, vh = H / zoom;
   let vx1 = Math.floor(camX / T) - 1;
   let vy1 = Math.floor(camY / T) - 1;
-  let vx2 = Math.ceil((camX + W) / T) + 1;
-  let vy2 = Math.ceil((camY + H) / T) + 1;
+  let vx2 = Math.ceil((camX + vw) / T) + 1;
+  let vy2 = Math.ceil((camY + vh) / T) + 1;
   vx1 = Math.max(0, vx1); vy1 = Math.max(0, vy1);
   vx2 = Math.min(mapW - 1, vx2); vy2 = Math.min(mapH - 1, vy2);
   let vp = { vx1, vy1, vx2, vy2 };
@@ -59,9 +66,9 @@ export function render() {
   // Layer 5: Enemies
   renderEnemies(ctx);
 
-  // Layer 6: Player trail + player
-  renderPlayerTrail(ctx);
-  renderPlayer(ctx);
+  // Layer 6: Player trail + player (per-player loop; single-player => one pass
+  // over players[0] === player, byte-identical to today)
+  for (const p of players) { renderPlayerTrail(ctx, p); renderPlayer(ctx, p); }
 
   // Layer 7: Projectiles
   renderProjectiles(ctx);

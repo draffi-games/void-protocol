@@ -60,14 +60,3 @@ export const projPool = new Pool(() => ({
     dmg: 0, friendly: true, type: 'bullet', color: '#ff0',
     trail: [], pierce: false, splashR: 0
 }), 100);
-
-// Distance helper
-export function dist(x1, y1, x2, y2) {
-    let dx = x2 - x1, dy = y2 - y1;
-    return Math.sqrt(dx * dx + dy * dy);
-}
-
-// Clamp
-export function clamp(val, min, max) {
-    return Math.max(min, Math.min(max, val));
-}

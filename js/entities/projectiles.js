@@ -2,7 +2,7 @@
 
 import { T, TILE_WALL, TILE_VOID, TILE_FLOOR } from '../core/constants.js';
 import {
-    player, enemies, particles, barrels, secretWalls, atmParticles,
+    players, enemies, particles, barrels, secretWalls, atmParticles,
     map, mapW, shakeMag, chromatic,
     set
 } from '../core/state.js';
@@ -110,12 +110,17 @@ export function updateProjectiles(dt) {
                 }
             }
         } else {
-            // Enemy projectile -> player
-            let pdx = player.x - p.x, pdy = player.y - p.y;
-            if (Math.sqrt(pdx * pdx + pdy * pdy) < player.size) {
-                damagePlayer(p.dmg, p.x, p.y);
-                toRemove.push(p);
-                return;
+            // Enemy projectile -> players (loop the roster; skip downed/dead so a
+            // bleeding-out or fully-dead player can't soak shots). Single-player:
+            // one entry, identical hit/damage to the old global-player check.
+            for (let pl of players) {
+                if (!pl.alive || pl.downed) continue;
+                let pdx = pl.x - p.x, pdy = pl.y - p.y;
+                if (Math.sqrt(pdx * pdx + pdy * pdy) < pl.size) {
+                    damagePlayer(pl, p.dmg, p.x, p.y);
+                    toRemove.push(p);
+                    return;
+                }
             }
         }
     });

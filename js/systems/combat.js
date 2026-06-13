@@ -2,7 +2,7 @@
 
 import {
     T, EN_SCOUT, EN_SENTINEL, EN_HEAVY, EN_COMMANDER,
-    DIFF, ROOM_START, ROOM_EXIT, MAX_DECALS
+    DIFF, ROOM_START, ROOM_EXIT, MAX_DECALS, MAX_KILL_FEED, MAX_DYNAMIC_LIGHTS
 } from '../core/constants.js';
 import {
     player, enemies, rooms, pickups, particles, damageNums, killFeed,
@@ -10,7 +10,7 @@ import {
     stats, totalKills, levelKills, killStreak, killStreakTimer,
     shakeMag, chromatic, killFlash, hitStopTimer, lastKillSlowMo, gameSpeed,
     difficulty, level, miniBossThreshold,
-    lastHitAngle, lastHitTimer, dmgFlash,
+    dmgFlash,
     streakAnnounceText, streakAnnounceColor, streakAnnounceTimer,
     hudKillStreakLabel, hudKillStreakLabelTimer,
     set
@@ -20,6 +20,7 @@ import { SFX } from '../audio/sfx.js';
 import { tileAt } from './collision.js';
 import { isWalkable } from '../level/generator.js';
 import { weapons } from '../entities/weapons.js';
+import { killPlayer, nearestLivePlayer } from '../core/coop.js';
 
 // Forward declaration: createEnemy is imported lazily to break circular dep
 let _createEnemy = null;
@@ -55,7 +56,7 @@ export function addDmgNum(x, y, dmg, crit) {
 
 export function addKillFeed(msg) {
     killFeed.push({ msg, life: 5, maxLife: 5 });
-    if (killFeed.length > 5) killFeed.shift();
+    if (killFeed.length > MAX_KILL_FEED) killFeed.shift();
 }
 
 export function addDecal(x, y, type, size, color, life) {
@@ -64,7 +65,7 @@ export function addDecal(x, y, type, size, color, life) {
 }
 
 export function addDynamicLight(x, y, radius, r, g, b, life) {
-    if (dynamicLights.length >= 10) {
+    if (dynamicLights.length >= MAX_DYNAMIC_LIGHTS) {
         let minIdx = 0, minLife = dynamicLights[0].life;
         for (let i = 1; i < dynamicLights.length; i++) {
             if (dynamicLights[i].life < minLife) { minLife = dynamicLights[i].life; minIdx = i; }
@@ -96,7 +97,10 @@ export function damageEnemy(e, dmg) {
     addDmgNum(e.x, e.y - e.size, actualDmg, actualDmg > 20);
     // Scout dodge on hit (with cooldown to prevent glitchy rapid dodges)
     if (e.type === EN_SCOUT && e.alive && Math.random() < 0.5 && (!e.dodgeCD || e.dodgeCD <= 0)) {
-        let dodgeAngle = Math.atan2(player.y - e.y, player.x - e.x) + Math.PI / 2 * (Math.random() > 0.5 ? 1 : -1);
+        // Dodge away from the threatening player: e.target (nearest live player,
+        // set by the enemy AI loop); guard to the nearest player if unset.
+        let threat = e.target || nearestLivePlayer(e.x, e.y) || player;
+        let dodgeAngle = Math.atan2(threat.y - e.y, threat.x - e.x) + Math.PI / 2 * (Math.random() > 0.5 ? 1 : -1);
         let nx = e.x + Math.cos(dodgeAngle) * 20, ny = e.y + Math.sin(dodgeAngle) * 20;
         if (isWalkable(tileAt(nx, ny))) { e.x = nx; e.y = ny; e.dodgeCD = 0.3; }
     }
@@ -355,29 +359,31 @@ export function killEnemy(e, lastHitDmg, hpBeforeHit) {
 
 // ========== DAMAGE PLAYER ==========
 
-export function damagePlayer(dmg, srcX, srcY) {
-    if (player.invuln > 0 || !player.alive) return;
+export function damagePlayer(target, dmg, srcX, srcY) {
+    if (target.invuln > 0 || !target.alive || target.downed) return;
     let actual = dmg;
-    if (player.armor > 0) {
-        let absorbed = Math.min(player.armor, dmg * 0.6);
-        player.armor -= absorbed;
+    if (target.armor > 0) {
+        let absorbed = Math.min(target.armor, dmg * 0.6);
+        target.armor -= absorbed;
         actual = dmg - absorbed;
     }
-    player.hp -= actual;
+    target.hp -= actual;
     stats.dmgTaken += actual;
     SFX.hit();
     set('dmgFlash', 0.3);
     set('chromatic', 0.15);
     set('shakeMag', Math.max(shakeMag, 3));
-    player.invuln = 0.1;
-    // Damage direction indicator
+    target.invuln = 0.1;
+    // Damage direction indicator — written PER-PLAYER (effects.js reads the
+    // damaged/nearest player's fields, not the old state globals).
     if (srcX !== undefined && srcY !== undefined) {
-        set('lastHitAngle', Math.atan2(srcY - player.y, srcX - player.x));
-        set('lastHitTimer', 0.8);
-    } else { set('lastHitTimer', 0.5); }
-    if (player.hp <= 0) {
-        player.hp = 0;
-        player.alive = false;
-        if (_gameOver) _gameOver();
+        target.lastHitAngle = Math.atan2(srcY - target.y, srcX - target.x);
+        target.lastHitTimer = 0.8;
+    } else { target.lastHitTimer = 0.5; }
+    if (target.hp <= 0) {
+        // Downed/revive + all-down game-over model lives in coop.js. In
+        // single-player (no teammate) killPlayer goes straight to alive=false +
+        // gameOver, reproducing today's lose flow exactly.
+        killPlayer(target);
     }
 }
