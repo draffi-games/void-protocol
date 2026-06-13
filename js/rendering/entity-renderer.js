@@ -5,6 +5,7 @@ import { enemies, player, pickups, barrels, airdrops, toxicPools, corpses, decal
          gameTime, camX, camY, shakeX, shakeY, powerUp } from '../core/state.js';
 import { W, H } from '../core/canvas.js';
 import { weapons } from '../entities/weapons.js';
+import { REVIVE_TIME } from '../core/coop.js';
 
 // ===== Corpse debris =====
 export function renderCorpses(ctx) {
@@ -957,7 +958,7 @@ export function renderPlayer(ctx, p) {
       ctx.strokeStyle = pal.accent;
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(0, 0, ps + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, p.reviveProgress));
+      ctx.arc(0, 0, ps + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, p.reviveProgress / REVIVE_TIME));
       ctx.stroke();
       ctx.restore();
     }

@@ -96,7 +96,7 @@ export function damageEnemy(e, dmg) {
     e.alertTimer = 10;
     addDmgNum(e.x, e.y - e.size, actualDmg, actualDmg > 20);
     // Scout dodge on hit (with cooldown to prevent glitchy rapid dodges)
-    if (e.type === EN_SCOUT && e.alive && Math.random() < 0.5 && (!e.dodgeCD || e.dodgeCD <= 0)) {
+    if (e.type === EN_SCOUT && e.alive && !e.tutorialDummy && Math.random() < 0.5 && (!e.dodgeCD || e.dodgeCD <= 0)) {
         // Dodge away from the threatening player: e.target (nearest live player,
         // set by the enemy AI loop); guard to the nearest player if unset.
         let threat = e.target || nearestLivePlayer(e.x, e.y) || player;

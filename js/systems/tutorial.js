@@ -89,10 +89,28 @@ function beatSwitch() {
     kbm: 'Q / SCROLL / 1-6', pad: 'LB / RB',
     copy: 'SWITCH WEAPON — pick up the SMG, then cycle to it.',
     done(p) {
-      // A usable 2nd weapon is now selected (owned: ammo > 0, slot != pistol).
-      return p.curWeapon !== 0 && p.ammo[p.curWeapon] > 0 && p.curWeapon !== prev.curWeapon;
+      // Require a DELIBERATE switch: the held weapon differs from the beat-4
+      // baseline snapshot AND is usable (ammo > 0; pistol slot 0 is Infinity).
+      // This is softlock-proof regardless of pickup order:
+      //   - entered beat 4 on the pistol (curWeapon 0) → grabbing+equipping the
+      //     SMG (or cycling to it) flips curWeapon ≠ snapshot → done.
+      //   - entered beat 4 already holding the SMG (auto-equipped during the
+      //     SHOOT beat) → cycling back to the pistol (always usable) flips
+      //     curWeapon ≠ snapshot → done.
+      // Gated on owning ≥2 usable weapons so a no-2nd-weapon state can't pass.
+      if (!ownsTwoUsable(p)) return false;
+      return p.curWeapon !== prev.curWeapon && p.ammo[p.curWeapon] > 0;
     }
   };
+}
+
+// True when the player owns at least two USABLE weapons — the pistol (slot 0,
+// Infinity ammo) plus any other slot with ammo > 0. Used by the SWITCH beat so
+// a real switch is always possible before it can complete.
+function ownsTwoUsable(p) {
+  let n = 1; // pistol slot 0 is always usable
+  for (let i = 1; i < p.ammo.length; i++) { if (p.ammo[i] > 0) { n++; break; } }
+  return n >= 2;
 }
 
 function beatAmmo() {

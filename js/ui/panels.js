@@ -16,6 +16,11 @@ export function showPanel(id) {
     if (el) el.classList.add('show');
     let ov = document.getElementById('overlay');
     ov.classList.toggle('active', id !== null && id !== 'none');
+    // SKIP TRAINING lives on the pause panel but only makes sense in the
+    // tutorial — hide it in normal paused games. Toggled whenever a panel is
+    // (re-)shown, so it tracks the current tutorial flag.
+    let skipBtn = document.getElementById('skipTutBtn');
+    if (skipBtn) skipBtn.style.display = tutorial ? '' : 'none';
 }
 
 // Register on window so input.js (and onclick handlers) can reach it without circular imports

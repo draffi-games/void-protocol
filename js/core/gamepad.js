@@ -19,6 +19,7 @@ import { ST_MENU, ST_PLAY, T } from './constants.js';
 import { weapons } from '../entities/weapons.js';
 import { makePlayer } from '../entities/player.js';
 import { rooms } from './state.js';
+import { setLastInputDevice } from './input.js';
 
 // --- W3C 'standard' gamepad button indices ---
 const BTN_A = 0;       // bottom face — interact / confirm
@@ -107,6 +108,18 @@ function radialDeadzone(x, y, dz) {
     return [(x / mag) * scaled, (y / mag) * scaled];
 }
 
+// True when this pad shows real intent this frame: any pressed button, or
+// either stick pushed out of the move deadzone. Used to flip lastInputDevice to
+// 'gamepad' (drives device-aware tutorial glyphs).
+function padActive(gp) {
+    if (gp.buttons) {
+        for (let b = 0; b < gp.buttons.length; b++) if (btnPressed(gp, b)) return true;
+    }
+    if (Math.hypot(axis(gp, AX_LX), axis(gp, AX_LY)) >= DZ_MOVE) return true;
+    if (Math.hypot(axis(gp, AX_RX), axis(gp, AX_RY)) >= DZ_AIM) return true;
+    return false;
+}
+
 // ============================================================
 // Update: poll all pads, drive menu nav / pause / hot-join.
 // dt is accepted for signature symmetry with the other update*()s but is NOT
@@ -122,6 +135,12 @@ export function updateGamepads(dt) {
         const gp = gps[i];
         if (!gp) continue;
         const st = ensurePadState(gp.index);
+
+        // Mark the last-used device as 'gamepad' when this pad is active this
+        // frame (any pressed button or a stick out of its deadzone), so
+        // getLastInputDevice() can report 'gamepad' and the tutorial shows pad
+        // glyphs. Keyboard/mouse handlers flip it back on the next kbd/mouse use.
+        if (padActive(gp)) setLastInputDevice('gamepad');
 
         // Edge: Start rising this frame.
         const startNow = btnPressed(gp, BTN_START);
@@ -180,6 +199,7 @@ function menuNav(gp, st, aEdge, startEdge) {
 
 // Hot-join a second player on slot id 1 with the P2 accent.
 function tryHotJoin(padIndex, st) {
+    if (S.tutorial) return; // TRAINING is a P1-only flow — no hot-join
     if (S.players.length >= 2) return; // cap at 2
     // Spawn P2 near P1 (or a start room) with the P2 accent + a fresh pad source.
     const p1 = S.players[0];
@@ -199,6 +219,9 @@ function tryHotJoin(padIndex, st) {
     // Match the per-level starting ammo P1 received (so a late join isn't gimped).
     if (S.level >= 2) { p2.ammo[1] = 100; p2.ammo[2] = 12; }
     if (S.level >= 3) { p2.ammo[3] = 30; p2.ammo[4] = 80; }
+    // Inherit P1's already-collected keycards so a late joiner can pass doors
+    // whose tier was already opened before they joined (keycards are facility-wide).
+    if (p1) p2.keycards = { ...p1.keycards };
     // Re-set the container so the `player` alias is re-pointed to players[0] (P1).
     S.set('players', [...S.players, p2]);
     st.player = p2;

@@ -114,7 +114,14 @@ function initLevel() {
         configs = S.players.map(p => ({ id: p.id, accent: p.accent, accentRGB: p.accentRGB, input: p.input }));
     } else {
         configs = [{ id: 0, accent: '#0af', accentRGB: [0, 170, 255], input: createKbmInputSource() }];
-        if (window.__p2pending) {
+        // Only spawn the menu-toggled P2 when a pad is actually connected — a
+        // pad input source with no live gamepad polls neutral, so P2 would spawn
+        // inert. Gamepad hot-join (Start on a pad) stays the primary co-op path.
+        let padConnected = false;
+        if (typeof navigator !== 'undefined' && navigator.getGamepads) {
+            for (const gp of navigator.getGamepads()) { if (gp) { padConnected = true; break; } }
+        }
+        if (window.__p2pending && padConnected) {
             configs.push({ id: 1, accent: '#ffb030', accentRGB: [255, 176, 48], input: createPadInputSource(0) });
         }
     }
@@ -134,8 +141,9 @@ function initLevel() {
         }
     }
 
-    // Level intro cinematic
-    set('introTimer', 1.5);
+    // Level intro cinematic. In the tutorial, initTutorial() already set a
+    // longer introTimer (~2.5) for the GOAL banner — don't clobber it here.
+    if (!S.tutorial) set('introTimer', 1.5);
     set('introLevel', S.level);
     set('cinematicTimer', 0);
     set('cinematicType', '');
@@ -319,15 +327,20 @@ function updatePlayer(p, dt) {
                     set('hackProgress', S.hackProgress + dt);
                     if (S.hackProgress >= 3) {
                         set('terminalHacked', true);
-                        set('countdownActive', true);
-                        set('countdownTime', DIFF[S.difficulty].countdowns[S.level - 1] || 60);
+                        // TRAINING promises no hazards: skip the lethal scuttle
+                        // countdown and the evac swarm, but still open the exit so
+                        // tutorial beat 8 (reach exit) gates correctly.
+                        if (!S.tutorial) {
+                            set('countdownActive', true);
+                            set('countdownTime', DIFF[S.difficulty].countdowns[S.level - 1] || 60);
+                        }
                         set('exitOpen', true);
                         addKillFeed('TERMINAL HACKED - EVACUATE!');
                         set('cinematicTimer', 2.0);
                         set('cinematicType', 'evacuation');
                         set('shakeMag', Math.max(S.shakeMag, 6));
                         set('chromatic', Math.max(S.chromatic, 0.3));
-                        spawnCountdownEnemies();
+                        if (!S.tutorial) spawnCountdownEnemies();
                     }
                 }
             }
@@ -370,7 +383,10 @@ function updatePlayer(p, dt) {
             SFX.pickup();
             switch (pk.type) {
                 case 'keycard':
-                    p.keycards[pk.subtype] = true;
+                    // Keycards are facility-wide clearance: grant to EVERY player
+                    // so a card P2 grabs opens doors for the door-check (which
+                    // reads the P1 alias) and for either player.
+                    for (const pl of S.players) pl.keycards[pk.subtype] = true;
                     addKillFeed(pk.subtype.toUpperCase() + ' KEYCARD ACQUIRED');
                     let kcCol = pk.subtype === 'blue' ? '#44f' : pk.subtype === 'red' ? '#f44' : '#fd0';
                     spawnSparks(pk.x, pk.y, 20, kcCol);
@@ -391,7 +407,12 @@ function updatePlayer(p, dt) {
                     S.particles.push({ x: p.x, y: p.y, life: 0.1, maxLife: 0.1, type: 'flash', radius: 12, r: 255, g: 200, b: 50 });
                     break;
                 case 'weapon':
-                    p.ammo[pk.weaponIdx] = weapons[pk.weaponIdx].ammo;
+                    // Default: top the new weapon to its max ammo. An optional
+                    // pk.ammo override grants PARTIAL ammo (used by the tutorial
+                    // SMG so a later ammo pickup still produces a real delta).
+                    p.ammo[pk.weaponIdx] = pk.ammo != null
+                        ? Math.min(weapons[pk.weaponIdx].ammo, pk.ammo)
+                        : weapons[pk.weaponIdx].ammo;
                     p.curWeapon = pk.weaponIdx;
                     addKillFeed(weapons[pk.weaponIdx].name + ' ACQUIRED');
                     spawnSparks(pk.x, pk.y, 8, '#ff0');

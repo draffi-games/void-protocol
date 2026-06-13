@@ -175,7 +175,12 @@ export function generateTutorial() {
   // --- Pickups (fixed positions) --------------------------------------------
   set('pickups', []);
   // A usable 2nd weapon (SMG, slot 1) in the PATROL room — teaches WEAPON SWITCH.
-  S.pickups.push({ x: (patrol.cx - 2) * 32 + 16, y: patrol.cy * 32 + 16, type: 'weapon', weaponIdx: 1, collected: false });
+  // Placed OFF the START->PATROL entry corridor row (which runs along patrol.cy)
+  // so it is NOT auto-collected on entry — the player must walk to it and the
+  // switch (beat 4) is a deliberate action against the pistol baseline.
+  // PARTIAL ammo (below the SMG max of 250) so the later ammo pickup (beat 5)
+  // still raises carried ammo by a real delta instead of capping to no change.
+  S.pickups.push({ x: (patrol.cx - 2) * 32 + 16, y: (patrol.cy - 3) * 32 + 16, type: 'weapon', weaponIdx: 1, ammo: 150, collected: false });
   // An AMMO pickup (SMG ammo) in the PATROL room — teaches PICK UP AMMO.
   S.pickups.push({ x: (patrol.cx + 2) * 32 + 16, y: (patrol.cy + 2) * 32 + 16, type: 'ammo', weaponIdx: 1, amount: 100, collected: false });
   // The BLUE keycard in the open alcove (reachable BEFORE the blue door).

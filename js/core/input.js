@@ -18,9 +18,13 @@ let mouseY = 0;
 let wheelDelta = 0;
 
 // Last device used for input — drives device-aware tutorial glyphs.
-// 'keyboard' on keydown, 'mouse' on mousemove/mousedown.
+// 'keyboard' on keydown, 'mouse' on mousemove/mousedown, 'gamepad' when a pad
+// button/stick is active this frame (set by gamepad.js via setLastInputDevice).
 export let lastInputDevice = 'keyboard';
 export function getLastInputDevice() { return lastInputDevice; }
+// Setter so other input subsystems (gamepad.js) can report the active device
+// without importing the live `let` binding (re-exported primitives don't track).
+export function setLastInputDevice(dev) { lastInputDevice = dev; }
 
 // Accessors for modules that need fresh values (since let exports are live bindings
 // only within this module — re-exported primitives won't track updates).
