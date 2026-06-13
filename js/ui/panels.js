@@ -3,9 +3,10 @@
 import {
     state, level, difficulty, totalKills, totalTime, levelKills,
     countdownActive, countdownTime, explored, player, players, stats,
-    set
+    tutorial, set
 } from '../core/state.js';
 import { DIFF, ST_MENU, ST_DEAD, ST_WIN, ST_VICTORY } from '../core/constants.js';
+import { clearInput } from '../core/input.js';
 
 // --- DOM Panel Management ---
 
@@ -52,6 +53,7 @@ export function toggleP2() {
 
 export function gameOver() {
     set('state', ST_DEAD);
+    clearInput(); // drop keys/mouse latched on the final ST_PLAY frame so they don't bleed into RETRY/next run
     let ds = document.getElementById('deathStats');
     let mins = Math.floor(totalTime / 60);
     let secs = Math.floor(totalTime % 60);
@@ -71,6 +73,14 @@ export function gameOver() {
 
 export function winLevel() {
     set('state', ST_WIN);
+    clearInput(); // drop keys/mouse latched on the final ST_PLAY frame so they don't bleed into the next level (no auto-fire/auto-hack on CONTINUE)
+    // TRAINING flow: reaching the tutorial exit ends training — show the
+    // dedicated done panel and skip the normal winStats fill entirely (the
+    // tutorial level has no meaningful stats / next-sector progression).
+    if (tutorial) {
+        showPanel('tutorialDonePanel');
+        return;
+    }
     let ws = document.getElementById('winStats');
     let exploredPct = Math.round(explored.filter(Boolean).length / explored.length * 100);
     // HP% source: average across players so a 2-player win shows the squad's
@@ -92,6 +102,7 @@ export function winLevel() {
 
 export function victory() {
     set('state', ST_VICTORY);
+    clearInput(); // drop keys/mouse latched on the final ST_PLAY frame so they don't bleed into the next run
     let vs = document.getElementById('victoryStats');
     let mins = Math.floor(totalTime / 60);
     let secs = Math.floor(totalTime % 60);
@@ -110,7 +121,9 @@ export function victory() {
 // --- Quit to Menu ---
 
 export function quitToMenu() {
+    set('tutorial', false); // leaving to the menu always clears the training flag
     set('state', ST_MENU);
+    clearInput(); // drop keys/mouse latched on the final ST_PLAY frame so they don't bleed into the next run
     showPanel('menuPanel');
 }
 

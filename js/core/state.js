@@ -110,6 +110,14 @@ export let roomFlashTimer = 0, roomFlashName = '', roomFlashImportant = false;
 // --- Input (shared) ---
 export let mouseDown = false;
 
+// --- Tutorial (TRAINING flow) ---
+// `tutorial` is owned by startGame/startTutorial/quitToMenu (NOT resetLevelState),
+// so it survives initLevel within a training run but a normal run clears it.
+// tutorialStep = active beat index; tutorialBeatFlash = confirm-flash timer.
+export let tutorial = false;
+export let tutorialStep = 0;
+export let tutorialBeatFlash = 0;
+
 // ============================================================
 // State setter — since ES modules export live bindings but
 // you can't reassign an imported let from outside the module,
@@ -210,6 +218,9 @@ export function set(key, value) {
         case 'roomFlashName': roomFlashName = value; break;
         case 'roomFlashImportant': roomFlashImportant = value; break;
         case 'mouseDown': mouseDown = value; break;
+        case 'tutorial': tutorial = value; break;
+        case 'tutorialStep': tutorialStep = value; break;
+        case 'tutorialBeatFlash': tutorialBeatFlash = value; break;
         default: console.warn('Unknown state key:', key);
     }
 }
@@ -256,4 +267,8 @@ export function resetLevelState() {
     bossTarget = null;
     bossIntroTimer = 0;
     bossIntroRoom = null;
+    // Tutorial beat progress resets per level/run; the `tutorial` FLAG itself is
+    // owned by startGame/startTutorial/quitToMenu so it survives initLevel.
+    tutorialStep = 0;
+    tutorialBeatFlash = 0;
 }

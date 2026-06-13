@@ -12,6 +12,7 @@ import { renderProjectiles, renderSpecialParticles, renderPoolParticles, renderA
 import { renderLighting } from './lighting.js';
 import { renderScreenEffects } from './effects.js';
 import { renderHUD } from './hud.js';
+import { renderTutorial } from '../systems/tutorial.js';
 import { renderMenuBg, renderCinematics } from './cinematics.js';
 
 // ===== Main render entry point =====
@@ -94,6 +95,10 @@ export function render() {
 
   // HUD elements (health, armor, weapons, minimap, kill feed, etc.)
   renderHUD(ctx);
+
+  // Tutorial beat prompts + GOAL banner (TRAINING flow only; no-op otherwise).
+  // Drawn AFTER the HUD so prompts sit on top of HUD chrome.
+  renderTutorial(ctx);
 
   // Cinematic overlays (drawn last, on top of everything)
   renderCinematics(ctx);

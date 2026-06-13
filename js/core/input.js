@@ -6,8 +6,11 @@ import { W, H } from './canvas.js';
 import { weapons } from '../entities/weapons.js';
 
 export const keys = {};
-export let mouseX = 0;
-export let mouseY = 0;
+// Internal-only — NOT exported, so no module can capture a stale snapshot of a
+// live `let` binding across the module boundary. Consumers read fresh values via
+// the getMouseX()/getMouseY() getters below.
+let mouseX = 0;
+let mouseY = 0;
 
 // One-shot wheel cycle accumulator. The wheel handler adds ±1 per notch; the
 // kbm input source consumes and zeroes it on poll(), folding it into

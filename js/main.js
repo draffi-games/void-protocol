@@ -19,6 +19,7 @@ import { SFX } from './audio/sfx.js';
 
 // === Level ===
 import { generateLevel } from './level/generator.js';
+import { generateTutorial } from './level/tutorial.js';
 import { initTextures } from './level/textures.js';
 import { registerHazardDeps, explodeBarrel, updateBarrels } from './level/hazards.js';
 
@@ -32,6 +33,7 @@ import { updateProjectiles, _setProjectilesExplodeBarrel } from './entities/proj
 import { canWalk } from './systems/collision.js';
 import { damagePlayer, spawnSparks, addKillFeed, addDecal, addDynamicLight, damageEnemy, _setCombatCreateEnemy, _setCombatGameOver } from './systems/combat.js';
 import { playerShoot, _setWeaponsExplodeBarrel } from './systems/weapons.js';
+import { initTutorial, updateTutorial } from './systems/tutorial.js';
 
 // === Rendering ===
 import { render } from './rendering/renderer.js';
@@ -56,14 +58,32 @@ registerHazardDeps({ SFX, spawnSparks, addDynamicLight, addDecal, damageEnemy, d
 // Expose functions to HTML onclick handlers
 // ============================================================
 window.startGame = startGame;
+window.startTutorial = startTutorial;
 window.nextLevel = nextLevel;
 
 // ============================================================
 // Game Flow
 // ============================================================
 function startGame() {
+    set('tutorial', false); // a normal run always clears the training flag first
     clearInput();
     set('players', []); // fresh roster — initLevel builds it from the menu P2 toggle
+    set('state', ST_PLAY);
+    set('level', 1);
+    set('totalKills', 0);
+    set('totalTime', 0);
+    showPanel('none');
+    initLevel();
+}
+
+// TRAINING flow: a single-player (P1-only) run on the fixed tutorial level.
+// Forces P1-only by clearing the roster AND suppressing any pending P2 — the
+// tutorial never spawns P2 regardless of the menu toggle.
+function startTutorial() {
+    set('tutorial', true);
+    clearInput();
+    window.__p2pending = false; // force P1-only — ignore the menu P2 toggle in tutorial
+    set('players', []); // fresh P1-only roster
     set('state', ST_PLAY);
     set('level', 1);
     set('totalKills', 0);
@@ -82,7 +102,7 @@ function initLevel() {
 
     // Generate world
     initTextures();
-    generateLevel(S.level);
+    if (S.tutorial) generateTutorial(); else generateLevel(S.level);
 
     // Build the level roster. On a fresh run S.players is empty -> P1 (keyboard+
     // mouse) plus an optional P2 (gamepad) when the menu toggle is ON. On a level
@@ -100,10 +120,18 @@ function initLevel() {
     }
     initPlayers(configs);
 
-    // Starting ammo by level (every player)
-    for (const p of S.players) {
-        if (S.level >= 2) { p.ammo[1] = 100; p.ammo[2] = 12; }
-        if (S.level >= 3) { p.ammo[3] = 30; p.ammo[4] = 80; }
+    // Tutorial: hand the beat sequencer its fresh baseline. The tutorial level
+    // teaches weapon pickups directly, so the per-level ammo grants below are
+    // skipped — start with the pistol only.
+    if (S.tutorial) initTutorial();
+
+    // Starting ammo by level (every player). Skipped in the tutorial — the
+    // training level grants ammo/weapons through pickups the player learns.
+    if (!S.tutorial) {
+        for (const p of S.players) {
+            if (S.level >= 2) { p.ammo[1] = 100; p.ammo[2] = 12; }
+            if (S.level >= 3) { p.ammo[3] = 30; p.ammo[4] = 80; }
+        }
     }
 
     // Level intro cinematic
@@ -509,6 +537,10 @@ function update(dt) {
 
     // Players
     for (const p of S.players) updatePlayer(p, dt);
+
+    // Tutorial beat sequencer — evaluates the active beat against real player
+    // actions and advances. No-op outside the TRAINING flow.
+    if (S.tutorial) updateTutorial(dt);
 
     // Co-op: advance bleed-out timers, complete held revives, gate game-over.
     // No-op in single-player (no downed players are ever produced).

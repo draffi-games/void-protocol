@@ -22,6 +22,7 @@
 <button class="btn" onclick="window.setDiff(2)">HARD</button>
 </div>
 <button class="btn" id="p2btn" onclick="window.toggleP2()">P2: OFF</button>
+<button class="btn" onclick="window.startTutorial()">TRAINING</button>
 <button class="btn" onclick="window.startGame()">INITIATE PROTOCOL</button>
 <div class="controls-info">
 WASD Move | Mouse Aim | Click Shoot | Shift Sprint<br>
@@ -33,6 +34,7 @@ Gamepad: Left stick move · Right stick aim · RT fire · LB/RB weapon · A inte
 <h1>PAUSED</h1>
 <p>System halted.</p>
 <button class="btn" onclick="window.resumeGame()">RESUME</button>
+<button class="btn" onclick="window.skipTutorial()">SKIP TRAINING</button>
 <button class="btn" onclick="window.quitToMenu()">QUIT</button>
 </div>
 <div id="deathPanel" class="panel">
@@ -53,6 +55,13 @@ Gamepad: Left stick move · Right stick aim · RT fire · LB/RB weapon · A inte
 <h2>FACILITY SECURED</h2>
 <div id="victoryStats"></div>
 <button class="btn" onclick="window.quitToMenu()">MAIN MENU</button>
+</div>
+<div id="tutorialDonePanel" class="panel">
+<h1>TRAINING COMPLETE</h1>
+<h2>READY FOR DEPLOYMENT</h2>
+<p>You can move, sprint, fire, switch weapons, resupply, hack, and escape.<br>Helix Station is waiting. Drop in ahead of the scuttle charge.</p>
+<button class="btn" onclick="window.quitToMenu()">CONTINUE</button>
+<button class="btn" onclick="window.startGame()">START FULL MISSION</button>
 </div>
 </div>
 <script type="module" src="js/main.js"></script>

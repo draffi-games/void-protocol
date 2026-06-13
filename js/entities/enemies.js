@@ -118,6 +118,7 @@ export function updateEnemies(dt) {
     // `enemies` AFTER the for..of, so we never mutate the array mid-iteration.
     let pendingSpawns = [];
     for (let e of enemies) {
+        if (e.tutorialDummy) { continue; } // inert TRAINING dummy — never aggros/moves/attacks (still takes player fire via damageEnemy)
         if (!e.alive) continue;
         e.hitFlash = Math.max(0, e.hitFlash - dt);
         if (e.dodgeCD > 0) e.dodgeCD -= dt;
